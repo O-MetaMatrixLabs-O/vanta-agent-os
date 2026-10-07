@@ -2,7 +2,7 @@
 
 **Codename:** Vanta Agent OS  
 **Owner:** MetaMatrix Labs LLC  
-**Status:** Private / experimental. Phase 1 (Minimum Viable Agent) is in owner review.
+**Status:** Private / experimental. Phase 1 is complete. Phase 2 (Task Engine, ADR-014) is in owner review.
 
 Local-first, model-agnostic autonomous AI agent runtime inspired by modern agentic patterns (tool-using agents, MCP-native orchestration) **without** reproducing proprietary code, weights, or prompts.
 
@@ -77,6 +77,32 @@ VANTA_LOG_LEVEL=warn npm run vanta -- "..."    # quieter stderr logs
 ```
 
 Autonomy and risk are separate (ADR-012). At the default level 0, every tool call needs manual confirmation, and Phase 1 has no way to give it (IDEA-005). The answer goes to stdout and structured JSON logs go to stderr. For a compiled run, use `npm run build && node dist/cli.js "prompt"`.
+
+## How to run tasks (Phase 2 Task Engine)
+
+A task is a fixed JSON list of `tool` and `model` steps (see `examples/tasks/`). They run sequentially with configurable limits and are persisted under `$VANTA_DATA_DIR/tasks/<id>/`.
+
+```bash
+# Default autonomy 0: the first tool step stops the task in AWAITING_APPROVAL. Nothing executes (exit 3).
+npm run vanta -- task run examples/tasks/time-pair.json
+
+# Resume re-checks the CURRENT policy. Still autonomy 0 → stays AWAITING_APPROVAL, zero tool calls.
+npm run vanta -- task resume <id>
+
+# Running the process at autonomy 1 is a deliberate configuration change for the whole process,
+# NOT a per-step approval (Phase 2 has no approval mechanism, IDEA-008). Under it, risk-0 steps run:
+VANTA_AUTONOMY_LEVEL=1 npm run vanta -- task resume <id>
+VANTA_AUTONOMY_LEVEL=1 npm run vanta -- task run examples/tasks/time-summary.json   # tool → model step
+
+npm run vanta -- task status          # list tasks
+npm run vanta -- task status <id>     # one task: steps, attempts, usage vs limits
+```
+
+- Ctrl-C cancels a running task. If a step on a tool that is not explicitly idempotent was in flight, the task becomes **BLOCKED** with `outcomeUnknown=true`. It is never retried or re-run, and human resolution is not yet supported (IDEA-009).
+- Exit codes: COMPLETED 0, FAILED 1, AWAITING_APPROVAL 3, BLOCKED 4, PAUSED 5, CANCELLED 130.
+- Limits: `VANTA_TASK_MAX_ATTEMPTS_PER_STEP` (2), `VANTA_TASK_MAX_ATTEMPTS` (10), `VANTA_TASK_MAX_TOOL_CALLS` (10), `VANTA_TASK_MAX_DURATION_MS` (600000), `VANTA_TASK_MAX_STEPS` (20). See `.env.example`.
+- If a process is killed with `kill -9`, its `lock` file remains. Delete `$VANTA_DATA_DIR/tasks/<id>/lock` only after confirming the process is gone; the next `task resume` then recovers the task.
+- Task data is plaintext local data. Retention, archival, and cleanup are not implemented yet (IDEA-012).
 
 Model note: tool-calling quality varies a lot among small local models. `llama3.2` (3B) and `qwen2.5:3b` both support Ollama tool calling and fit comfortably in a Pi 5's 8 GB. Expect several seconds or more per response on the CPU. These are recommendations, not benchmarked results.
 

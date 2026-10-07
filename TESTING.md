@@ -48,6 +48,44 @@ npm run typecheck   # src + tests
 VANTA_LIVE_OLLAMA=1 VANTA_MODEL_NAME=llama3.2 npm run test:live   # optional, real Ollama
 ```
 
+## Phase 2 test map (ADR-014 matrix, expanded per D10)
+
+All task tests are hermetic: temp data dir, `FakeClock`, scripted model, fake native executors or in-memory MCP, no network. The only real timers are the orchestrator's 20 ms tool timeouts in T11/T26.
+
+| Case | Test (file › name) |
+|---|---|
+| T1 allowed transitions | `tasks/state-machine.test.ts` › *T1 every allowed transition…* |
+| T2 forbidden transitions (BLOCKED has no exits) | `tasks/state-machine.test.ts` › *T2 every forbidden pair throws…* |
+| T3 persistence round-trip | `tasks/store.test.ts` › *T3 …* |
+| T4 atomic snapshot / events are source of truth | `tasks/store.test.ts` › *T4 …* |
+| T5 torn tail vs corrupt middle line | `tasks/store.test.ts` › *T5 …* |
+| T6 lockfile | `tasks/store.test.ts` › *T6 …* |
+| T7 crash during idempotent tool → PAUSED, explicit resume re-runs | `tasks/recovery.test.ts` › *T7 …* |
+| T8 crash during non-idempotent tool → BLOCKED, never re-executed | `tasks/recovery.test.ts` › *T8 …* |
+| T9 retry limit + backoff (model UNAVAILABLE) | `tasks/engine.test.ts` › *T9/T24a …* |
+| T10 non-retryable: denied / invalid_arguments / tool-reported / MODEL_NOT_FOUND | *T10a …*, *T10b …*, *T24b …* |
+| T11 timeout: idempotent retried; non-idempotent → BLOCKED; exception → unknown | *T11a*, *T11b*, *T11c* |
+| T12 budgets, one test per limit | *LIMIT-1 attempts per step*, *LIMIT-2 attempts per task*, *LIMIT-3 tool calls per task*, *LIMIT-4a/4b/4c wall clock* |
+| T13 cancel reaches model fetch signal and MCP server handler | *T13/T25a …*, *T13/T25b …* |
+| T14 cancel during non-idempotent tool → BLOCKED + outcomeUnknown | *T14 … ; T28 …* |
+| T15 autonomy 0 → AWAITING_APPROVAL, zero tool calls | *T15 …* |
+| T16 resume at autonomy 0 stays AWAITING (0 calls); resume once policy permits proceeds with re-check | *T16a …*, *T16b …*, `recovery.test.ts` › *autonomy 0 resume after crash recovery…* |
+| T17 no duplicate execution across crash + resume | `tasks/recovery.test.ts` › *T17 …* |
+| T18 multi-step happy path (time server → model) | *T18 …* |
+| T19 architecture: tasks/ imports no mcp/providers/ollama/permission values; constructs no allow | `architecture.test.ts` › *T19 …* (two tests) |
+| T20 pause at step boundary | *T20 …* |
+| T21 model step = one call, tools disabled | *T21 …* |
+| T22 model output cannot alter steps; proposed tool calls ignored | *T22 …* |
+| T23 `$fromStep` output consumed by a later step | *T23 …* |
+| T24 model failure classification | *T9/T24a*, *T24b* |
+| T25 cancel during idempotent tool / between attempts / idle → CANCELLED | *T13/T25a*, *T13/T25b*, *T25c* |
+| T26 idempotency not inferred from risk 0 | *T26 …* |
+| T27 `$fromStep` to a later/unknown step rejected; strict, immutable definitions | `tasks/state-machine.test.ts` › *T27 …* |
+| T28 BLOCKED cannot be cancelled or resumed | *T14 … ; T28 …* |
+| T29 limits from env, clamped, snapshotted at creation | *T29 …* |
+
+Totals after Phase 2: **92 passed, 2 skipped (live Ollama)**. Phase 1 was 51 passed, 2 skipped; 41 tests were added. The Phase 1 tests are unchanged except `smoke.test.ts`, whose phase indicator now reads 2.
+
 ## Phase 1 test map
 
 | Required case | Test (file › name) |

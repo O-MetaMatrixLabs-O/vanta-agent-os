@@ -8,6 +8,20 @@ once releases begin.
 
 ## [Unreleased]
 
+### Added — Phase 2 Task Engine (ADR-014, 2026-10-07)
+
+- `src/tasks/`: pure state machine and reducer (`types.ts`), JSONL event log + atomic snapshot + O_EXCL lock store (`store.ts`), injectable clock (`clock.ts`), and the engine (`engine.ts`). Steps run sequentially. A tool step goes via the ToolOrchestrator only; a model step is one call with tools disabled. Includes the `$fromStep` output reference, configurable limits, retry with backoff for explicitly idempotent steps, cooperative cancel and pause, and crash recovery without auto-resume.
+- CLI: `vanta task run <file> | status [id] | resume <id>`; Ctrl-C cancels.
+- Additive Phase 1 changes:
+  - `ToolInvocationRequest.signal`;
+  - result status `cancelled`;
+  - `failureKind`;
+  - `ToolOrchestrator.authorize()` (authorization-only check);
+  - `ToolDefinition.idempotent` (default false);
+  - `McpServerConfig.toolIdempotent` (`get_time` declared idempotent);
+  - `VantaConfig.taskLimits`, read from the `VANTA_TASK_*` env vars.
+- Tests: 41 new (T1–T29 plus one per limit). Total 92 passed, 2 skipped.
+
 ### Changed — ADR-014 accepted (docs, 2026-10-07)
 
 - ADR-014 Accepted, with owner decisions D1–D10 recorded. The roadmap is renumbered: Tool System is folded into Phase 1, the Task Engine is Phase 2, and the number 3 is retired.

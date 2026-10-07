@@ -39,20 +39,20 @@ Tool System foundation, folded into Phase 1 (formerly Phase 2; ADR-014 D1):
 - [x] Dry-run path verified for write-class tools (test fixture only; no real write tool exists)
 - [x] Integration tests with mock MCP server
 
-## Phase 2 — Task Engine (**accepted; implementation in progress**, ADR-014)
+## Phase 2 — Task Engine (**implemented; in owner review**, ADR-014)
 
 Smallest viable engine for bounded, sequential, multi-step tasks defined in JSON. Includes persistence, recovery, cancellation, and configurable limits. Tool steps go only through the ToolOrchestrator and the Permission Engine.
 
 **Success criteria**
 
-- [ ] Explicit state machine (CREATED, EXECUTING, PAUSED, AWAITING_APPROVAL, BLOCKED, COMPLETED, FAILED, CANCELLED) with forbidden transitions enforced
-- [ ] Append-only JSONL event log + atomic snapshot under `VANTA_DATA_DIR/tasks`; single-writer lock
-- [ ] Tool steps (via orchestrator) and bounded model steps (one call, tools disabled); minimal `$fromStep` output reference
-- [ ] Configurable limits enforced: attempts per step, attempts per task, tool calls per task, wall clock
-- [ ] Cooperative cancellation (AbortSignal to the model fetch and the MCP call); interrupted non-idempotent step → BLOCKED with `outcomeUnknown`
-- [ ] Crash recovery without auto-resume; no re-execution of unknown outcomes
-- [ ] Autonomy 0 → AWAITING_APPROVAL with zero tool calls; resume re-evaluates the current policy
-- [ ] CLI `task run | status | resume`; Ctrl-C cancels
+- [x] Explicit state machine (CREATED, EXECUTING, PAUSED, AWAITING_APPROVAL, BLOCKED, COMPLETED, FAILED, CANCELLED) with forbidden transitions enforced
+- [x] Append-only JSONL event log + atomic snapshot under `VANTA_DATA_DIR/tasks`; single-writer lock
+- [x] Tool steps (via orchestrator) and bounded model steps (one call, tools disabled); minimal `$fromStep` output reference
+- [x] Configurable limits enforced: attempts per step, attempts per task, tool calls per task, wall clock
+- [x] Cooperative cancellation (AbortSignal to the model fetch and the MCP call); interrupted non-idempotent step → BLOCKED with `outcomeUnknown`
+- [x] Crash recovery without auto-resume; no re-execution of unknown outcomes
+- [x] Autonomy 0 → AWAITING_APPROVAL with zero tool calls; resume re-evaluates the current policy
+- [x] CLI `task run | status | resume`; Ctrl-C cancels
 - [ ] Owner review + merge; owner run on Pi 5
 
 ## Phase 3 — (retired)

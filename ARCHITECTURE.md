@@ -178,3 +178,12 @@ src/cli.ts  (composition root: the ONLY place concrete classes are chosen)
 Turn flow (ADR-011): user → runtime → model (tools advertised) → ≤3 proposed calls, each going **lookup → permission → validate → execute (timeout) → normalize** → model again **without tools** → answer. Unknown tools (denied by the engine), invalid arguments, denials, approval-required, tool errors, MCP `isError`, and timeouts all come back as structured `ToolInvocationResult`s. The runtime feeds them back to the model; nothing crashes the turn.
 
 Divergences from the conceptual diagram in Phase 1: there is no Gateway layer yet (the CLI talks to the runtime directly), no Model Router (the runtime takes one `ModelProvider`), and no Task Manager (`AgentCore` remains a Phase 3 stub). These are intentional scope limits, not design changes.
+
+## Phase 2 implementation (Task Engine, ADR-014)
+
+- `src/tasks/types.ts`: definition parsing (strict, frozen), records, transition table, events, pure reducer.
+- `src/tasks/store.ts`: `VANTA_DATA_DIR/tasks/<id>/events.jsonl` (append + fsync; the source of truth), `task.json` (atomic snapshot), and `lock` (O_EXCL).
+- `src/tasks/clock.ts`: `systemClock` / `FakeClock`.
+- `src/tasks/engine.ts`: `TaskEngine` with `create`, `start`, `resume`, `pause`, `cancel`, `get`, `list`. It depends only on narrow interfaces: `TaskToolInvoker` (orchestrator `invoke` + `authorize`), `ToolMetadataLookup` (reads `idempotent`), and `ModelStepRunner` (`VantaRuntime.runTurn` with `toolsEnabled: false`).
+- Per tool attempt: `authorize` pre-check (current policy, no execution) → intent event → `orchestrator.invoke` (permission → validate → execute, with the caller's `signal`) → result event. The engine reads permission decisions but never constructs them; the architecture test enforces this.
+- `src/cli-task.ts` + `src/cli.ts`: the composition root for `task run | status | resume`.

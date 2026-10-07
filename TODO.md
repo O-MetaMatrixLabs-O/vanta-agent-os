@@ -25,8 +25,8 @@
 ## Phase 2 (Task Engine) — ADR-014 accepted 2026-10-07
 
 - [x] Owner decisions D1–D10 recorded (ADR-014, DECISIONS, ROADMAP)
-- [ ] Task store + state machine + engine + CLI (`task run | status | resume`)
-- [ ] Expanded test matrix T1–T29 + limit tests
+- [x] Task store + state machine + engine + CLI (`task run | status | resume`)
+- [x] Expanded test matrix T1–T29 + limit tests
 - [ ] PR to `main` (supersedes PR #2); owner merges
 - [ ] Owner run on the Pi 5 against real Ollama
 
