@@ -8,6 +8,39 @@ once releases begin.
 
 ## [Unreleased]
 
+### Added — Phase 2 review changes (ADR-014 addendum, 2026-10-07)
+
+- `task pause <id>`: cooperative and cross-process (a `control/pause-request` file, consumed at step boundaries). It never aborts an in-flight step. A crashed owner's task is recovered directly.
+- Safe stale-lock recovery (`src/tasks/lock.ts`). The lock records the owner's pid, hostname, start time and ownerId; it is reclaimed only when provably stale, with a race-checked reclaim and a `lock_reclaimed` audit event. Locks are released only by their owner, including on exit and SIGTERM.
+- Dispatch-aware `outcomeUnknown`: `onDispatch`, `reportsDispatch`, `dispatched`, and the `step_dispatched` checkpoint. Pre-dispatch failures are now known failures. Recovery distinguishes intent-only from dispatched.
+- Tests: 26 new; 118 passed, 2 skipped.
+
+### Added — Phase 2 Task Engine (ADR-014, 2026-10-07)
+
+- `src/tasks/`: pure state machine and reducer (`types.ts`), JSONL event log + atomic snapshot + O_EXCL lock store (`store.ts`), injectable clock (`clock.ts`), and the engine (`engine.ts`). Steps run sequentially. A tool step goes via the ToolOrchestrator only; a model step is one call with tools disabled. Includes the `$fromStep` output reference, configurable limits, retry with backoff for explicitly idempotent steps, cooperative cancel and pause, and crash recovery without auto-resume.
+- CLI: `vanta task run <file> | status [id] | resume <id>`; Ctrl-C cancels.
+- Additive Phase 1 changes:
+  - `ToolInvocationRequest.signal`;
+  - result status `cancelled`;
+  - `failureKind`;
+  - `ToolOrchestrator.authorize()` (authorization-only check);
+  - `ToolDefinition.idempotent` (default false);
+  - `McpServerConfig.toolIdempotent` (`get_time` declared idempotent);
+  - `VantaConfig.taskLimits`, read from the `VANTA_TASK_*` env vars.
+- Tests: 41 new (T1–T29 plus one per limit). Total 92 passed, 2 skipped.
+
+### Changed — ADR-014 accepted (docs, 2026-10-07)
+
+- ADR-014 Accepted, with owner decisions D1–D10 recorded. The roadmap is renumbered: Tool System is folded into Phase 1, the Task Engine is Phase 2, and the number 3 is retired.
+- IDEA-008 and IDEA-009 reworded: autonomy changes are not approvals, and BLOCKED has no exits in Phase 2. The suggested phases of ideas that pointed at the old 2/3 are now "unassigned".
+- Example task files added in `examples/tasks/`.
+
+### Added — Phase 2 planning (docs only, 2026-10-07)
+
+- ADR-014 (Proposed): smallest viable Task Engine for bounded multi-step tasks. Covers the state machine, JSONL and atomic-snapshot persistence, execution through the ToolOrchestrator only, retry classes and budgets, AbortSignal cancellation, checkpoints and crash recovery, autonomy (ADR-012 unchanged), scope lists, and a test matrix. No code changes.
+- IDEA-008 to IDEA-012 (PROPOSED): bound task-level approvals, owner resolution of unknown outcomes, cross-process task control, step output templating, event-log retention.
+- PROJECT_STATE: Phase 1 merged; roadmap-numbering open question recorded.
+
 ### Added — Phase 1 (Minimum Viable Agent)
 
 - `OllamaProvider` (`src/model/providers/ollama.ts`): `/api/chat` with tools, injectable fetch, normalized `ModelError` codes.

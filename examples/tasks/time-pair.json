@@ -1,0 +1,7 @@
+{
+  "name": "time-pair",
+  "steps": [
+    { "kind": "tool", "id": "utc", "tool": "get_time", "args": { "timezone": "UTC" } },
+    { "kind": "tool", "id": "tokyo", "tool": "get_time", "args": { "timezone": "Asia/Tokyo" } }
+  ]
+}

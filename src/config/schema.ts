@@ -9,6 +9,33 @@ import type { LogLevel } from "../observability/logger.js";
 /** Hard ceiling for tool calls per user turn (ADR-011). */
 export const MAX_TOOL_CALLS_HARD_CAP = 3;
 
+/** Task Engine limits (ADR-014 D4). Defaults and hard bounds; values outside bounds are clamped. */
+export interface TaskLimits {
+  maxAttemptsPerStep: number;
+  maxAttemptsTotal: number;
+  maxToolCalls: number;
+  maxDurationMs: number;
+  maxSteps: number;
+}
+
+export const TASK_LIMIT_SPECS: Record<keyof TaskLimits, { env: string; def: number; min: number; max: number }> = {
+  maxAttemptsPerStep: { env: "VANTA_TASK_MAX_ATTEMPTS_PER_STEP", def: 2, min: 1, max: 5 },
+  maxAttemptsTotal: { env: "VANTA_TASK_MAX_ATTEMPTS", def: 10, min: 1, max: 50 },
+  maxToolCalls: { env: "VANTA_TASK_MAX_TOOL_CALLS", def: 10, min: 0, max: 50 },
+  maxDurationMs: { env: "VANTA_TASK_MAX_DURATION_MS", def: 600_000, min: 1_000, max: 3_600_000 },
+  maxSteps: { env: "VANTA_TASK_MAX_STEPS", def: 20, min: 1, max: 50 },
+};
+
+export function loadTaskLimits(env: NodeJS.ProcessEnv = process.env): TaskLimits {
+  const out = {} as TaskLimits;
+  for (const [key, spec] of Object.entries(TASK_LIMIT_SPECS) as [keyof TaskLimits, (typeof TASK_LIMIT_SPECS)[keyof TaskLimits]][]) {
+    const raw = env[spec.env];
+    const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+    out[key] = Number.isInteger(n) ? Math.min(Math.max(n, spec.min), spec.max) : spec.def;
+  }
+  return out;
+}
+
 export interface VantaConfig {
   modelEndpoint: string;
   modelName: string;
@@ -25,6 +52,8 @@ export interface VantaConfig {
   toolTimeoutMs: number;
   /** Max tool calls per turn, clamped to [0, MAX_TOOL_CALLS_HARD_CAP]. */
   maxToolCallsPerTurn: number;
+  /** Task Engine limits (Phase 2). */
+  taskLimits: TaskLimits;
 }
 
 function parseAutonomy(raw: string | undefined): AutonomyLevel {
@@ -80,5 +109,6 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): VantaCo
     toolDenylist: parseList(env.VANTA_TOOL_DENYLIST) ?? [],
     toolTimeoutMs: parsePositiveInt(env.VANTA_TOOL_TIMEOUT_MS, 10_000),
     maxToolCallsPerTurn,
+    taskLimits: loadTaskLimits(env),
   };
 }

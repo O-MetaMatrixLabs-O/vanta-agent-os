@@ -92,7 +92,12 @@ Interrupt / terminal:
 
 `FAILED` | `BLOCKED` | `PAUSED` | `CANCELLED` | `RETRYING`
 
-Transitions are enforced in Phase 3. Phase 0 defines the enum and `Task` / `TaskBudget` shapes.
+Transitions are enforced by the Phase 2 Task Engine (ADR-014, `src/tasks/`). Phase 2 uses CREATED, EXECUTING, PAUSED, AWAITING_APPROVAL, BLOCKED, COMPLETED, FAILED, and CANCELLED. PLANNING, OBSERVING, EVALUATING, and RETRYING stay reserved for later phases.
+
+- **BLOCKED** = a step's outcome is unknown on a tool that is not explicitly idempotent. It has no exits in Phase 2 (human resolution is IDEA-009).
+- **CANCELLED** = a clean stop with no unresolved outcome.
+- **AWAITING_APPROVAL** = the pending step is not permitted by the current policy. `resume` re-evaluates it and does nothing if the step is still not permitted. Changing autonomy is configuration or testing, not approval.
+- Tasks are fixed lists of steps from a JSON file. A model step is one call with tools disabled and never alters the step list.
 
 ### Autonomous loop (with budgets)
 
@@ -173,3 +178,16 @@ src/cli.ts  (composition root: the ONLY place concrete classes are chosen)
 Turn flow (ADR-011): user → runtime → model (tools advertised) → ≤3 proposed calls, each going **lookup → permission → validate → execute (timeout) → normalize** → model again **without tools** → answer. Unknown tools (denied by the engine), invalid arguments, denials, approval-required, tool errors, MCP `isError`, and timeouts all come back as structured `ToolInvocationResult`s. The runtime feeds them back to the model; nothing crashes the turn.
 
 Divergences from the conceptual diagram in Phase 1: there is no Gateway layer yet (the CLI talks to the runtime directly), no Model Router (the runtime takes one `ModelProvider`), and no Task Manager (`AgentCore` remains a Phase 3 stub). These are intentional scope limits, not design changes.
+
+## Phase 2 implementation (Task Engine, ADR-014)
+
+- `src/tasks/types.ts`: definition parsing (strict, frozen), records, transition table, events, pure reducer.
+- `src/tasks/store.ts`: `VANTA_DATA_DIR/tasks/<id>/events.jsonl` (append + fsync; the source of truth), `task.json` (atomic snapshot), and `lock` (O_EXCL).
+- `src/tasks/clock.ts`: `systemClock` / `FakeClock`.
+- `src/tasks/engine.ts`: `TaskEngine` with `create`, `start`, `resume`, `pause`, `cancel`, `get`, `list`. It depends only on narrow interfaces: `TaskToolInvoker` (orchestrator `invoke` + `authorize`), `ToolMetadataLookup` (reads `idempotent`), and `ModelStepRunner` (`VantaRuntime.runTurn` with `toolsEnabled: false`).
+- Per tool attempt: `authorize` pre-check (current policy, no execution) → intent event → `orchestrator.invoke` (permission → validate → execute, with the caller's `signal`) → result event. The engine reads permission decisions but never constructs them; the architecture test enforces this.
+- `src/cli-task.ts` + `src/cli.ts`: the composition root for `task run | status | resume | pause`.
+- `src/tasks/lock.ts`: the lock owner record, staleness assessment (injectable `LockEnvironment`), race-checked reclaim, and owner-only release.
+- **'Sent' checkpoint invariant:** the checkpoint must be durably persisted before the external request is initiated. If it cannot be durably persisted, the external request MUST NOT be sent (ADR-014 A1).
+- **Dispatch point:** `ToolInvocationRequest.onDispatch`, `ToolExecutor.reportsDispatch` and `ToolInvocationResult.dispatched`. The engine writes `step_dispatched` before the request is sent, so recovery can tell intent-only from dispatched.
+- **Cross-process pause:** `tasks/<id>/control/pause-request`, which is written by anyone and consumed only by the lock owner at step boundaries (ADR-014 addendum A2).

@@ -1,0 +1,7 @@
+{
+  "name": "time-summary",
+  "steps": [
+    { "kind": "tool", "id": "utc", "tool": "get_time", "args": { "timezone": "UTC" } },
+    { "kind": "model", "id": "summary", "prompt": "In one sentence, state the current UTC time given in the previous step output." }
+  ]
+}

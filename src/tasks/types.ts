@@ -1,0 +1,317 @@
+/**
+ * Phase 2 Task Engine: definitions, records, state machine, events, reducer (ADR-014).
+ *
+ * Pure module: no I/O, no tool or model access.
+ */
+
+import type { JsonValue } from "../core/types.js";
+import { TaskStatus } from "../core/task.js";
+
+export { TaskStatus };
+
+/** Statuses used by the Phase 2 engine. Others in the enum are reserved for later phases. */
+export type Phase2TaskStatus =
+  | TaskStatus.CREATED
+  | TaskStatus.EXECUTING
+  | TaskStatus.PAUSED
+  | TaskStatus.AWAITING_APPROVAL
+  | TaskStatus.BLOCKED
+  | TaskStatus.COMPLETED
+  | TaskStatus.FAILED
+  | TaskStatus.CANCELLED;
+
+/** Allowed transitions. BLOCKED has no exits in Phase 2 (D5; IDEA-009). Terminal states have none. */
+export const TRANSITIONS: Readonly<Record<Phase2TaskStatus, readonly Phase2TaskStatus[]>> = {
+  [TaskStatus.CREATED]: [TaskStatus.EXECUTING, TaskStatus.CANCELLED],
+  [TaskStatus.EXECUTING]: [
+    TaskStatus.COMPLETED,
+    TaskStatus.FAILED,
+    TaskStatus.AWAITING_APPROVAL,
+    TaskStatus.PAUSED,
+    TaskStatus.BLOCKED,
+    TaskStatus.CANCELLED,
+  ],
+  [TaskStatus.PAUSED]: [TaskStatus.EXECUTING, TaskStatus.CANCELLED],
+  [TaskStatus.AWAITING_APPROVAL]: [TaskStatus.EXECUTING, TaskStatus.CANCELLED],
+  [TaskStatus.BLOCKED]: [],
+  [TaskStatus.COMPLETED]: [],
+  [TaskStatus.FAILED]: [],
+  [TaskStatus.CANCELLED]: [],
+};
+
+export function canTransition(from: Phase2TaskStatus, to: Phase2TaskStatus): boolean {
+  return TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+export class InvalidTransitionError extends Error {
+  constructor(
+    readonly from: string,
+    readonly to: string,
+  ) {
+    super(`invalid task transition ${from} → ${to}`);
+    this.name = "InvalidTransitionError";
+  }
+}
+
+// ---------------------------------------------------------------- definitions
+
+/** Whole-value reference to an earlier step's output (D3). */
+export interface StepOutputRef {
+  $fromStep: string;
+}
+
+export interface ToolStepSpec {
+  kind: "tool";
+  id: string;
+  tool: string;
+  args: Record<string, JsonValue | StepOutputRef>;
+}
+
+export interface ModelStepSpec {
+  kind: "model";
+  id: string;
+  prompt: string;
+}
+
+export type StepSpec = ToolStepSpec | ModelStepSpec;
+
+export interface TaskDefinition {
+  name: string;
+  steps: StepSpec[];
+}
+
+export const STEP_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const MAX_PROMPT_CHARS = 8000;
+export const OUTPUT_MAX_CHARS = 4000;
+
+export class TaskDefinitionError extends Error {
+  constructor(readonly problems: string[]) {
+    super(`invalid task definition: ${problems.join("; ")}`);
+    this.name = "TaskDefinitionError";
+  }
+}
+
+export function isStepOutputRef(v: unknown): v is StepOutputRef {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    !Array.isArray(v) &&
+    Object.keys(v).length === 1 &&
+    typeof (v as Record<string, unknown>).$fromStep === "string"
+  );
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Validate an untrusted (parsed JSON) task definition. Throws TaskDefinitionError. */
+export function parseTaskDefinition(raw: unknown, maxSteps: number): TaskDefinition {
+  const problems: string[] = [];
+  if (!isPlainObject(raw)) throw new TaskDefinitionError(["definition must be a JSON object"]);
+  for (const k of Object.keys(raw)) if (k !== "name" && k !== "steps") problems.push(`unknown key "${k}"`);
+  const name = raw.name;
+  if (typeof name !== "string" || name.length === 0 || name.length > 200) problems.push("name must be a 1–200 char string");
+  const steps = raw.steps;
+  if (!Array.isArray(steps) || steps.length === 0) {
+    problems.push("steps must be a non-empty array");
+    throw new TaskDefinitionError(problems);
+  }
+  if (steps.length > maxSteps) problems.push(`too many steps (${steps.length} > ${maxSteps})`);
+  const seen = new Set<string>();
+  const out: StepSpec[] = [];
+  steps.forEach((s, i) => {
+    const at = `steps[${i}]`;
+    if (!isPlainObject(s)) {
+      problems.push(`${at} must be an object`);
+      return;
+    }
+    const id = s.id;
+    if (typeof id !== "string" || !STEP_ID_PATTERN.test(id)) problems.push(`${at}.id must match ${STEP_ID_PATTERN}`);
+    else if (seen.has(id)) problems.push(`${at}.id "${id}" is duplicated`);
+    if (s.kind === "tool") {
+      for (const k of Object.keys(s)) if (!["kind", "id", "tool", "args"].includes(k)) problems.push(`${at}: unknown key "${k}"`);
+      if (typeof s.tool !== "string" || s.tool.length === 0) problems.push(`${at}.tool must be a string`);
+      const args = s.args ?? {};
+      if (!isPlainObject(args)) problems.push(`${at}.args must be an object`);
+      else {
+        for (const [k, v] of Object.entries(args)) {
+          if (isPlainObject(v) && "$fromStep" in v) {
+            if (!isStepOutputRef(v)) problems.push(`${at}.args.${k}: malformed $fromStep reference`);
+            else if (!seen.has(v.$fromStep)) problems.push(`${at}.args.${k}: $fromStep "${v.$fromStep}" must name an earlier step`);
+          }
+        }
+      }
+      if (typeof id === "string") out.push({ kind: "tool", id, tool: String(s.tool), args: (isPlainObject(args) ? args : {}) as ToolStepSpec["args"] });
+    } else if (s.kind === "model") {
+      for (const k of Object.keys(s)) if (!["kind", "id", "prompt"].includes(k)) problems.push(`${at}: unknown key "${k}"`);
+      if (typeof s.prompt !== "string" || s.prompt.length === 0 || s.prompt.length > MAX_PROMPT_CHARS)
+        problems.push(`${at}.prompt must be a 1–${MAX_PROMPT_CHARS} char string`);
+      if (typeof id === "string") out.push({ kind: "model", id, prompt: String(s.prompt) });
+    } else {
+      problems.push(`${at}.kind must be "tool" or "model"`);
+    }
+    if (typeof id === "string") seen.add(id);
+  });
+  if (problems.length) throw new TaskDefinitionError(problems);
+  // Deep copy + freeze: the step list is immutable after creation (D3).
+  return deepFreeze(JSON.parse(JSON.stringify({ name, steps: out })) as TaskDefinition);
+}
+
+function deepFreeze<T>(v: T): T {
+  if (typeof v === "object" && v !== null) {
+    for (const x of Object.values(v)) deepFreeze(x);
+    Object.freeze(v);
+  }
+  return v;
+}
+
+// ---------------------------------------------------------------- records
+
+export type StepStatus = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "AWAITING_APPROVAL" | "OUTCOME_UNKNOWN" | "CANCELLED";
+
+export interface StepRecord {
+  id: string;
+  kind: StepSpec["kind"];
+  status: StepStatus;
+  /** Counted attempts (authorized/executed). approval_required checks are not counted. */
+  attempts: number;
+  output?: string;
+  error?: string;
+  /** D5: set when an interrupted non-idempotent step's outcome cannot be established. */
+  outcomeUnknown?: boolean;
+  lastResultStatus?: string;
+}
+
+export interface TaskLimitsSnapshot {
+  maxAttemptsPerStep: number;
+  maxAttemptsTotal: number;
+  maxToolCalls: number;
+  maxDurationMs: number;
+  maxSteps: number;
+}
+
+export interface TaskRecord {
+  id: string;
+  name: string;
+  definition: TaskDefinition;
+  status: Phase2TaskStatus;
+  statusReason?: string;
+  createdAt: number;
+  updatedAt: number;
+  limits: TaskLimitsSnapshot;
+  usage: { attemptsTotal: number; toolCalls: number; activeMs: number };
+  steps: StepRecord[];
+  /** Index of the step with an open intent (started, no result), if any. */
+  /**
+   * Step with an open intent (started, no result). `dispatched` becomes true
+   * once the external call may have been sent. A missing field (older logs) is
+   * treated as dispatched (conservative).
+   */
+  openIntent?: { stepId: string; attempt: number; idempotent: boolean; dispatched?: boolean };
+}
+
+// ---------------------------------------------------------------- events
+
+export type TaskEvent =
+  | { type: "created"; at: number; task: TaskRecord }
+  | { type: "status"; at: number; to: Phase2TaskStatus; reason?: string }
+  | { type: "step_started"; at: number; stepId: string; attempt: number; idempotent: boolean }
+  /** Checkpoint written immediately before the external call is sent. */
+  | { type: "step_dispatched"; at: number; stepId: string; attempt: number }
+  /** A stale lock from a dead / PID-reused owner was reclaimed (audit). */
+  | { type: "lock_reclaimed"; at: number; previousOwner: JsonValue }
+  /** A cross-process pause request was applied at a step boundary (audit). */
+  | { type: "pause_request_consumed"; at: number; requestedAt?: number }
+  | {
+      type: "step_finished";
+      at: number;
+      stepId: string;
+      status: StepStatus;
+      countsAttempt: boolean;
+      toolCall: boolean;
+      activeMs: number;
+      output?: string;
+      error?: string;
+      outcomeUnknown?: boolean;
+      resultStatus?: string;
+    }
+  | { type: "step_reset"; at: number; stepId: string; reason: string }
+  | { type: "active_time"; at: number; ms: number }
+  | { type: "resume_rejected"; at: number; stepId: string; decision: string; reason: string };
+
+/** Pure reducer. Enforces the transition table; throws on invalid events. */
+export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord {
+  if (e.type === "created") {
+    if (state) throw new Error("duplicate created event");
+    return structuredClone(e.task);
+  }
+  if (!state) throw new Error(`event ${e.type} before created`);
+  const t = structuredClone(state);
+  t.updatedAt = e.at;
+  const step = (id: string) => {
+    const s = t.steps.find((x) => x.id === id);
+    if (!s) throw new Error(`unknown step ${id}`);
+    return s;
+  };
+  switch (e.type) {
+    case "status":
+      if (!canTransition(t.status, e.to)) throw new InvalidTransitionError(t.status, e.to);
+      t.status = e.to;
+      t.statusReason = e.reason;
+      break;
+    case "step_started": {
+      if (t.status !== TaskStatus.EXECUTING) throw new Error(`step_started while ${t.status}`);
+      const s = step(e.stepId);
+      s.status = "RUNNING";
+      t.openIntent = { stepId: e.stepId, attempt: e.attempt, idempotent: e.idempotent, dispatched: false };
+      break;
+    }
+    case "step_dispatched":
+      if (!t.openIntent || t.openIntent.stepId !== e.stepId) throw new Error("step_dispatched without matching intent");
+      t.openIntent.dispatched = true;
+      break;
+    case "lock_reclaimed":
+    case "pause_request_consumed":
+      break;
+    case "step_finished": {
+      const s = step(e.stepId);
+      s.status = e.status;
+      if (e.countsAttempt) {
+        s.attempts += 1;
+        t.usage.attemptsTotal += 1;
+      }
+      if (e.toolCall) t.usage.toolCalls += 1;
+      t.usage.activeMs += e.activeMs;
+      if (e.output !== undefined) s.output = e.output;
+      s.error = e.error;
+      if (e.outcomeUnknown) s.outcomeUnknown = true;
+      s.lastResultStatus = e.resultStatus;
+      t.openIntent = undefined;
+      break;
+    }
+    case "step_reset": {
+      const s = step(e.stepId);
+      if (s.outcomeUnknown) throw new Error("cannot reset a step with an unknown outcome");
+      s.status = "PENDING";
+      break;
+    }
+    case "active_time":
+      t.usage.activeMs += e.ms;
+      break;
+    case "resume_rejected":
+      break;
+  }
+  return t;
+}
+
+export function replay(events: TaskEvent[]): TaskRecord {
+  let s: TaskRecord | undefined;
+  for (const e of events) s = reduce(s, e);
+  if (!s) throw new Error("empty event log");
+  return s;
+}
+
+export function truncate(text: string, max = OUTPUT_MAX_CHARS): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…[truncated ${text.length - max} chars]`;
+}

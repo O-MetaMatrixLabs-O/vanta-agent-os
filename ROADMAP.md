@@ -1,6 +1,10 @@
 # Roadmap
 
-Phases are sequential by dependency. Ideas in [AGENT_IDEAS.md](./AGENT_IDEAS.md) do **not** auto-enter a phase.
+Phases are sequential by dependency.
+
+**Renumbering (2026-10-07, ADR-014 D1):** old 1 + old 2 (Tool System) → **Phase 1**; old 3 (Task Engine) → **Phase 2**; the number 3 is retired; 4–10 are unchanged.
+
+Ideas in [AGENT_IDEAS.md](./AGENT_IDEAS.md) do **not** auto-enter a phase.
 
 ## Phase 0 — Architecture (**complete**)
 
@@ -14,7 +18,7 @@ Document target architecture, decisions, and interface skeleton. No runnable age
 - [x] Smoke tests pass
 - [x] Repo remains private; no secrets committed
 
-## Phase 1 — Minimum Viable Agent (**implemented; in owner review** — PR `phase-1-vertical-slice`)
+## Phase 1 — Minimum Viable Agent + Tool System foundation (**complete**, merged PR #1)
 
 Local model response first, then one MCP tool. Bounded to a single tool round of at most 3 calls (ADR-011).
 
@@ -27,28 +31,33 @@ Local model response first, then one MCP tool. Bounded to a single tool round of
 - [x] Tests cover happy path + permission deny (plus malformed arguments, tool failures, timeouts, tool-call cap)
 - [ ] Verified by the owner against real Ollama on Raspberry Pi 5
 
-## Phase 2 — Tool System (**planned**)
+Tool System foundation, folded into Phase 1 (formerly Phase 2; ADR-014 D1):
 
-Hardening registry, permissions, orchestrator, native + MCP tools.
+- [x] Risk LEVEL 0–4 enforced on all registered tools (plus unclassified → denied)
+- [x] Permission decisions unit-tested across autonomy levels
+- [x] Orchestrator fail-closed for unknown / denied tools
+- [x] Dry-run path verified for write-class tools (test fixture only; no real write tool exists)
+- [x] Integration tests with mock MCP server
 
-**Success criteria**
+## Phase 2 — Task Engine (**implemented; in owner review**, ADR-014)
 
-- [ ] Risk LEVEL 0–4 enforced on all registered tools
-- [ ] Permission decisions unit-tested across autonomy levels
-- [ ] Orchestrator fail-closed for unknown / denied tools
-- [ ] Dry-run path verified for write-class tools
-- [ ] Integration tests with mock MCP server
-
-## Phase 3 — Task Engine (**planned**)
-
-Lifecycle state machine and durable task records.
+Smallest viable engine for bounded, sequential, multi-step tasks defined in JSON. Includes persistence, recovery, cancellation, and configurable limits. Tool steps go only through the ToolOrchestrator and the Permission Engine.
 
 **Success criteria**
 
-- [ ] Full lifecycle transitions implemented and tested
-- [ ] Pause / cancel / retry / blocked paths work
-- [ ] Task budgets stored and checked at step boundaries
-- [ ] Observability includes `taskId` + `correlationId`
+- [x] Explicit state machine (CREATED, EXECUTING, PAUSED, AWAITING_APPROVAL, BLOCKED, COMPLETED, FAILED, CANCELLED) with forbidden transitions enforced
+- [x] Append-only JSONL event log + atomic snapshot under `VANTA_DATA_DIR/tasks`; single-writer lock
+- [x] Tool steps (via orchestrator) and bounded model steps (one call, tools disabled); minimal `$fromStep` output reference
+- [x] Configurable limits enforced: attempts per step, attempts per task, tool calls per task, wall clock
+- [x] Cooperative cancellation (AbortSignal to the model fetch and the MCP call); interrupted non-idempotent step → BLOCKED with `outcomeUnknown`
+- [x] Crash recovery without auto-resume; no re-execution of unknown outcomes
+- [x] Autonomy 0 → AWAITING_APPROVAL with zero tool calls; resume re-evaluates the current policy
+- [x] CLI `task run | status | resume`; Ctrl-C cancels
+- [ ] Owner review + merge; owner run on Pi 5
+
+## Phase 3 — (retired)
+
+The number 3 is retired. The old Phase 3 (Task Engine) became the new Phase 2 (ADR-014 D1). Phases 4–10 keep their numbers, so existing references stay valid.
 
 ## Phase 4 — Autonomous Loop (**planned**)
 

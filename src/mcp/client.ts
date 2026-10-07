@@ -43,6 +43,8 @@ export interface McpServerConfig {
   toolRisk?: Record<string, RiskLevel>;
   /** Risk for unclassified tools. Default: LEVEL 4. */
   defaultRisk?: RiskLevel;
+  /** Local, explicit idempotency declaration per tool name (ADR-014 D6). Unlisted → false. */
+  toolIdempotent?: Record<string, boolean>;
 }
 
 /** Back-compat alias from Phase 0. */
@@ -121,6 +123,7 @@ export class SdkMcpGateway implements McpGateway, ToolExecutor {
           parameters: t.inputSchema as JsonValue,
           riskLevel: config.toolRisk?.[t.name] ?? defaultRisk,
           riskClassified: config.toolRisk?.[t.name] !== undefined,
+          idempotent: config.toolIdempotent?.[t.name] === true,
           source: "mcp",
           mcpServerId: serverId,
           mcpToolName: t.name,
@@ -157,15 +160,22 @@ export class SdkMcpGateway implements McpGateway, ToolExecutor {
     return normalizeCallResult(result as Record<string, unknown>);
   }
 
+  /** The gateway marks the dispatch point itself, right before the MCP request is sent. */
+  readonly reportsDispatch = true;
+
   /** ToolExecutor implementation (called by the orchestrator AFTER authorization). */
   async execute(
     tool: ToolDefinition,
     args: Record<string, JsonValue>,
-    options: { signal: AbortSignal; timeoutMs: number },
+    options: { signal: AbortSignal; timeoutMs: number; onDispatch?: () => void },
   ): Promise<ToolExecutionOutput> {
     if (tool.source !== "mcp" || !tool.mcpServerId) {
       throw new Error(`tool "${tool.name}" is not an MCP tool`);
     }
+    // Pre-dispatch checks: failures here are known "not sent".
+    this.get(tool.mcpServerId);
+    if (options.signal.aborted) throw new Error("aborted before dispatch");
+    options.onDispatch?.();
     return this.callTool(
       { serverId: tool.mcpServerId, toolName: tool.mcpToolName ?? tool.name, args },
       options,

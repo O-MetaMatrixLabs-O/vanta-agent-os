@@ -5,7 +5,7 @@ import { InMemoryToolRegistry } from "../src/tools/registry.js";
 
 describe("smoke", () => {
   it("reports Phase 1 status", () => {
-    expect(getPhaseInfo()).toMatchObject({ phase: 1 });
+    expect(getPhaseInfo()).toMatchObject({ phase: 2 });
   });
 
   it("loads safe default config from empty env", () => {
