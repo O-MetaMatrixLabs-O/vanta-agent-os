@@ -24,7 +24,7 @@ Vanta Agent OS separates **capability** from **authorization**:
 4. **Allow/deny lists**: `VANTA_TOOL_DENYLIST` always wins. When `VANTA_TOOL_ALLOWLIST` is set, it restricts tools further.
 5. **Local risk classification**: MCP server annotations (e.g. `readOnlyHint`) are never trusted for authorization. Unclassified MCP tools are denied outright.
 6. **Dry-run**: simulates allowed tools with risk > 0 without side effects (default on). It never bypasses policy.
-7. **Order of checks**: permission comes first, then the arguments are validated against the tool's JSON Schema, then the tool executes. Nothing reaches a tool without an `allow` decision.
+7. **Order of checks**: permission comes first, then the arguments are validated against the tool's JSON Schema, then the tool executes. Nothing reaches a tool without an `allow` decision, and valid arguments never imply authorization (ADR-012 pipeline addendum; test [P5]).
 8. **Safety classes** — read / write / destructive / external actions are distinguished in architecture and tests.
 
 ## Redaction expectations

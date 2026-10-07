@@ -72,7 +72,11 @@ Owns authorization. Inputs: tool name, whether it is registered, locally assigne
 
 ### Tool Orchestrator
 
-Lookup → permission → invoke (native or MCP). Fail closed on unknown tools or denied permissions. Dry-run returns simulated results without side effects.
+Fixed, intentional pipeline (ADR-012 addendum, 2026-10-07):
+
+  '''+PIPE+'''
+
+Authorization is the gate. Syntactically valid arguments never cause execution on their own, and validation runs only for authorized calls. As a result, at autonomy 0 a malformed request returns `approval_required` rather than `invalid_arguments`. The orchestrator fails closed: unknown tools and denied calls never reach validation or execution.
 
 ### Task Manager lifecycle
 

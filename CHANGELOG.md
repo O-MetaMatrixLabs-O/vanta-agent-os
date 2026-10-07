@@ -13,7 +13,7 @@ once releases begin.
 - `OllamaProvider` (`src/model/providers/ollama.ts`): `/api/chat` with tools, injectable fetch, normalized `ModelError` codes.
 - `SdkMcpGateway` (`src/mcp/client.ts`) on `@modelcontextprotocol/sdk` 1.32.1: stdio or injected transport, tool discovery into the registry with locally assigned risk (unclassified → LEVEL 4), callTool, close.
 - In-repo read-only MCP server `vanta-time` exposing `get_time` (LEVEL 0).
-- `AjvArgumentValidator`: JSON Schema validation of tool arguments before permission and execution.
+- `AjvArgumentValidator`: JSON Schema validation of tool arguments, run only after authorization and before execution.
 - `PolicyPermissionEngine`: deterministic denylist > allowlist > risk ≤ autonomy policy with rule ids and reasons.
 - `DefaultToolOrchestrator`: structured results for success, tool_error, timeout, denied, approval_required, invalid_arguments, unknown_tool, dry_run_simulated, and skipped.
 - `VantaRuntime`: one bounded tool round (≤2 model calls, ≤3 tool calls per turn).
@@ -24,6 +24,7 @@ once releases begin.
 
 ### Changed
 
+- Docs (2026-10-07): ADR-012 addendum documents the intentional pipeline ordering (identification → permission/risk → authorization → validation → execution) and its consequence: at autonomy 0, malformed requests return `approval_required`, not `invalid_arguments`. Phase 1 is approved for merge by the owner.
 - **ADR-012 revised 2026-10-07 per owner:** risk and autonomy are separate. Autonomy 0 requires manual confirmation for every tool call, so even risk-0 tools return `approval_required` (AWAITING_APPROVAL) and are not executed. Autonomy N ≥ 1 allows classified tools with risk ≤ N and denies risk > N. Unknown and unclassified tools are denied at every level. The first (2026-10-06) version, which let autonomy 0 run risk-0 tools, was rejected.
 - Orchestrator pipeline is now permission → validate → execute. Unknown tool names go through the Permission Engine (`denied` / `unknown_tool`); the separate `unknown_tool` result status was removed.
 - `ToolDefinition.riskClassified` added. MCP tools without local classification are marked unclassified.

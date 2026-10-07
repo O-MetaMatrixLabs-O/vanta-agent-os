@@ -14,7 +14,7 @@
 - [x] In-repo read-only MCP tool `get_time` (LEVEL 0), registered with local risk
 - [x] JSON Schema argument validation (ajv)
 - [x] Deterministic `PolicyPermissionEngine` (deny/allow lists, risk vs autonomy)
-- [x] `DefaultToolOrchestrator` (validate → permission → execute with timeout → normalize)
+- [x] `DefaultToolOrchestrator` (identify → permission → validate → execute with timeout → normalize)
 - [x] Bounded runtime: ≤2 model calls, ≤3 tool calls per turn
 - [x] Structured logging with redaction
 - [x] Hermetic tests for all 6 required cases + architecture boundaries

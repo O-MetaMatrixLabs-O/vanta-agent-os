@@ -71,7 +71,7 @@ VANTA_LIVE_OLLAMA=1 VANTA_MODEL_NAME=llama3.2 npm run test:live   # optional, re
 | P4. Unknown/unclassified → DENIED, incl. elevated | *[P4] … autonomy 0 / 1 / 4: unknown name and unclassified MCP tool are denied, never executed* |
 | P5. Permission before execution | *[P5] allowed call: permission evaluated and recorded, THEN executor invoked*; *approval-required / denied calls: … executor has ZERO calls*; *permission precedes schema validation…* |
 
-The full decision table is covered in `tests/permissions.test.ts`.
+The full decision table is covered in `tests/permissions.test.ts`. [P5] also pins the documented pipeline ordering (ADR-012 addendum): at autonomy 0, malformed arguments return `approval_required` because validation only runs after authorization.
 
 **Elevation in tests:** the shared harness defaults to autonomy 0, the same as production. Tests that need a tool to execute pass `{ policy: { autonomyLevel: 1 } }` explicitly, with a comment. Production defaults are never changed to make tests pass.
 

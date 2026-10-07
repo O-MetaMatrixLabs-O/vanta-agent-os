@@ -4,7 +4,7 @@
 
 ## Current phase
 
-**Phase 1 — Minimum Viable Agent:** implemented on branch `phase-1-vertical-slice` and awaiting owner review (PR to `main`; not merged).
+**Phase 1 — Minimum Viable Agent:** **approved for merge by the owner (2026-10-07)**, awaiting merge by the owner. Branch `phase-1-vertical-slice`, PR #1. **Phase 2 has not started.**
 
 Phase 0 is complete. ADR-003 (TypeScript + Node 20+ + Vitest) was accepted by the owner on 2026-10-06. **ADR-012 was revised on 2026-10-07** after the owner rejected the first version: risk and autonomy are now separate, and autonomy 0 requires approval for every tool call. **Phase 2 has not started.**
 
@@ -52,11 +52,11 @@ VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "What time is it in Tokyo? Use the get_t
 
 ## Blockers
 
-- None technical. Phase 1 merge awaits owner review of revised ADR-012.
+- None. Revised ADR-012 is approved. On 2026-10-07 a pipeline-ordering clarification was added (identify → permission/risk → authorization decision → validation → execution). At autonomy 0, malformed requests return `approval_required`, not `invalid_arguments`. Phase 1 awaits the owner's merge.
 
 ## Next actions
 
-1. Owner reviews and merges the Phase 1 PR, and runs it against real Ollama on the Pi 5.
+1. Owner merges PR #1 and runs it against real Ollama on the Pi 5.
 2. Owner decides on the new PROPOSED ideas (IDEA-004 to IDEA-007).
 3. **Phase 2 (Tool System) starts only after explicit owner go-ahead.**
 
