@@ -194,8 +194,8 @@ Each idea must include:
 - **Potential risks:** Approval fatigue; approval scope creep (blanket approvals).
 - **Estimated complexity:** M
 - **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** APPROVED (next capability design target; not implemented)
+- **Owner decision:** 2026-10-07: Approved as the next capability's design target (ADR-016): Scoped Approvals bound to task ID, step ID, tool, argument hash and policy context; any change to the action invalidates the approval. Not implemented.
 
 ---
 
@@ -343,3 +343,129 @@ Each idea must include:
 - **Suggested implementation phase:** unassigned (Phase 9 candidate)
 - **Status:** PROPOSED
 - **Owner decision:**
+
+---
+
+## IDEA-016
+
+- **ID:** IDEA-016
+- **Date:** 2026-10-07
+- **Title:** `$fromStep` provenance guard for model-derived tool arguments
+- **Category:** safety / tasks
+- **Problem:** Model output flows verbatim into tool arguments via `$fromStep`. Authorization covers the tool, not where argument values came from: a prompt-injection path once riskier tools exist.
+- **Proposed capability:** Mark resolved args as model-derived. A policy (default: deny model-derived values to tools with risk ≥ 1) is enforced in the authorization path, which gains an additive `derivedFromModel` request field. The provenance is recorded in events.
+- **Why useful:** See docs/reviews/2026-10-07-post-phase-2-review.md.
+- **Architecture impact:** Permission request type (additive), engine resolveArgs, events.
+- **Security implications:** Strengthens authorization; never weakens it. The policy needs an owner decision.
+- **Resource implications:** Negligible.
+- **Dependencies:** Phase 2 (merged).
+- **Potential risks:** See the review.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** unassigned (before Phase 4)
+- **Status:** APPROVED in principle (not implemented)
+- **Owner decision:** 2026-10-07: Approved in principle as GENERAL data/argument provenance (user, static task definition, model output, tool output, memory, another agent, external/MCP), not limited to `$fromStep`. Conservative initial policy. Not implemented (ADR-016).
+
+---
+
+## IDEA-017
+
+- **ID:** IDEA-017
+- **Date:** 2026-10-07
+- **Title:** Per-attempt authorization audit record in task events
+- **Category:** observability / safety
+- **Problem:** Task events do not record which decision, reason, autonomy level and risk authorized each execution.
+- **Proposed capability:** Add `decision {kind, reason, autonomyLevel, riskLevel}` to `step_dispatched` / `step_finished`.
+- **Why useful:** See docs/reviews/2026-10-07-post-phase-2-review.md.
+- **Architecture impact:** Event types (additive).
+- **Security implications:** Audit only; no authority change.
+- **Resource implications:** Negligible.
+- **Dependencies:** Phase 2 (merged).
+- **Potential risks:** See the review.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** unassigned (before Phase 4 / approvals)
+- **Status:** APPROVED in principle (not implemented)
+- **Owner decision:** 2026-10-07: Approved in principle as an audit/security feature. It must answer: what ran, under which policy, at which autonomy, at which risk, with which human approval, and with which actual arguments. Not implemented (ADR-016).
+
+---
+
+## IDEA-018
+
+- **ID:** IDEA-018
+- **Date:** 2026-10-07
+- **Title:** Redaction and sensitivity handling for persisted task data
+- **Category:** security / tasks
+- **Problem:** `events.jsonl` and `task.json` persist tool args and outputs in plaintext, without the logger's redaction.
+- **Proposed capability:** Redact persisted values (keep raw values in memory for `$fromStep`), add a per-tool `sensitiveOutput` flag, and use restrictive file modes.
+- **Why useful:** See docs/reviews/2026-10-07-post-phase-2-review.md.
+- **Architecture impact:** Store, engine, tool metadata.
+- **Security implications:** May hide debugging data; must not redact data that recovery needs.
+- **Resource implications:** Negligible.
+- **Dependencies:** Phase 2 (merged).
+- **Potential risks:** See the review.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** unassigned (before authenticated MCP servers (IDEA-006))
+- **Status:** DEFERRED
+- **Owner decision:** 2026-10-07: Deferred. Credentials should ideally never enter task state or model context; redaction is defense in depth, not the primary boundary (ADR-016).
+
+---
+
+## IDEA-019
+
+- **ID:** IDEA-019
+- **Date:** 2026-10-07
+- **Title:** Single composition root shared by all interfaces
+- **Category:** architecture
+- **Problem:** `cli.ts` wires registry, gateway, permissions and orchestrator twice. A future gateway or API would add more copies and risk divergent security wiring.
+- **Proposed capability:** Add a `buildServices(config)` factory, with a test that every interface gets an identical permission policy.
+- **Why useful:** See docs/reviews/2026-10-07-post-phase-2-review.md.
+- **Architecture impact:** cli.ts and a new module.
+- **Security implications:** Refactor risk is low.
+- **Resource implications:** Negligible.
+- **Dependencies:** Phase 2 (merged).
+- **Potential risks:** See the review.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** unassigned (before MCP config / gateway)
+- **Status:** APPROVED (future requirement; not implemented)
+- **Owner decision:** 2026-10-07: Approved. A shared setup / single composition root is required before MCP configuration (IDEA-006) or any Gateway/API (ADR-016).
+
+---
+
+## IDEA-020
+
+- **ID:** IDEA-020
+- **Date:** 2026-10-07
+- **Title:** Task/step correlation for model-step logs
+- **Category:** observability
+- **Problem:** Model-step logs carry the runtime's random sessionId, not the task or step id.
+- **Proposed capability:** Additive `runTurn` correlation option feeding the logger child context.
+- **Why useful:** See docs/reviews/2026-10-07-post-phase-2-review.md.
+- **Architecture impact:** core/runtime.ts, tasks/engine.ts.
+- **Security implications:** None.
+- **Resource implications:** Negligible.
+- **Dependencies:** Phase 2 (merged).
+- **Potential risks:** See the review.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** unassigned (before Phase 4)
+- **Status:** IMPLEMENTED (Phase 2.1)
+- **Owner decision:** 2026-10-07: Approved for Phase 2.1 and implemented (ADR-015 P5).
+
+---
+
+## IDEA-021
+
+- **ID:** IDEA-021
+- **Date:** 2026-10-07
+- **Title:** Surface dry-run simulation in task results
+- **Category:** tasks / UX
+- **Problem:** With dry-run on (the default), simulated steps show as SUCCEEDED and the task as COMPLETED, with no indicator.
+- **Proposed capability:** Show `dry_run_simulated` in `task status`; optionally refuse `$fromStep` from simulated outputs.
+- **Why useful:** See docs/reviews/2026-10-07-post-phase-2-review.md.
+- **Architecture impact:** cli-task.ts, engine.
+- **Security implications:** None.
+- **Resource implications:** Negligible.
+- **Dependencies:** Phase 2 (merged).
+- **Potential risks:** See the review.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** unassigned (with Phase 2.1)
+- **Status:** IMPLEMENTED (Phase 2.1)
+- **Owner decision:** 2026-10-07: Approved for Phase 2.1 and implemented as marking plus status display; consuming a simulated output is marked, not refused (ADR-015 P6).

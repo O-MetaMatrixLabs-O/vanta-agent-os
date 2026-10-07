@@ -40,6 +40,8 @@ export interface TurnOptions {
   /** Disable tool advertisement for this turn (pure model response). */
   toolsEnabled?: boolean;
   signal?: AbortSignal;
+  /** Correlation for logs only (e.g. Task Engine model steps). Never affects behavior. */
+  logContext?: { taskId?: string; stepId?: string; attempt?: number };
 }
 
 export interface TurnResult {
@@ -66,7 +68,7 @@ export class VantaRuntime {
 
   async runTurn(prompt: string, turnOptions: TurnOptions = {}): Promise<TurnResult> {
     const turnId = randomUUID();
-    const log = this.logger.child({ turnId, model: this.options.model.id });
+    const log = this.logger.child({ turnId, model: this.options.model.id, ...pickLogContext(turnOptions.logContext) });
     const toolsEnabled = (turnOptions.toolsEnabled ?? true) && this.maxToolCalls > 0;
     const tools: ModelToolSpec[] = toolsEnabled
       ? this.options.registry.list().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
@@ -175,6 +177,15 @@ export class VantaRuntime {
 }
 
 /** What the model sees for a tool result (no internal latency/permission internals beyond the reason). */
+function pickLogContext(c: TurnOptions["logContext"]): { taskId?: string; stepId?: string; attempt?: number } {
+  if (!c) return {};
+  const out: { taskId?: string; stepId?: string; attempt?: number } = {};
+  if (typeof c.taskId === "string") out.taskId = c.taskId;
+  if (typeof c.stepId === "string") out.stepId = c.stepId;
+  if (typeof c.attempt === "number") out.attempt = c.attempt;
+  return out;
+}
+
 export function toolResultForModel(r: ToolInvocationResult): Record<string, unknown> {
   const out: Record<string, unknown> = { tool: r.toolName, status: r.status };
   if (r.output !== undefined) out.output = r.output;

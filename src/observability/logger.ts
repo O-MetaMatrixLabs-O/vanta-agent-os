@@ -19,6 +19,10 @@ export interface StructuredLog {
   message?: string;
   sessionId?: string;
   turnId?: CorrelationId;
+  /** Task Engine correlation (P5): set on model-step turns. */
+  taskId?: string;
+  stepId?: string;
+  attempt?: number;
   model?: string;
   tool?: string;
   /** Tool arguments — always redacted before emit. */

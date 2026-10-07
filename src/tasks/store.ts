@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync, existsSync } from "node:fs";
+import { closeSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { acquireLock, assessLock, LockHeldError, systemLockEnvironment, type AcquiredLock, type LockAssessment, type LockEnvironment } from "./lock.js";
 import { replay, type TaskEvent, type TaskRecord } from "./types.js";
@@ -24,16 +24,44 @@ export class TaskStoreError extends Error {
 /** Re-exported under the store's historical name. */
 export { LockHeldError as TaskLockedError };
 
+/** Injectable low-level write (tests simulate short writes / disk full). */
+export type WriteFn = (fd: number, data: string) => number;
+const defaultWrite: WriteFn = (fd, data) => writeSync(fd, data);
+
+export class ShortWriteError extends TaskStoreError {
+  constructor(path: string, wrote: number, expected: number) {
+    super(`short write to ${path}: ${wrote} of ${expected} bytes`);
+    this.name = "ShortWriteError";
+  }
+}
+
+/** Write `data` fully or throw (a short write is an error, never silently accepted). */
+export function writeAll(fd: number, data: string, path: string, write: WriteFn = defaultWrite): void {
+  const expected = Buffer.byteLength(data);
+  const wrote = write(fd, data);
+  if (wrote !== expected) throw new ShortWriteError(path, wrote, expected);
+}
+
+export interface TailRepair {
+  bytesRemoved: number;
+  /** The removed partial line, truncated for the audit record. */
+  fragment: string;
+}
+
 const ID_PATTERN = /^t-[0-9a-z-]{8,80}$/;
 
 export class FileTaskStore {
   readonly root: string;
   private readonly held = new Set<() => void>();
 
+  private readonly write: WriteFn;
+
   constructor(
     dataDir: string,
     private readonly lockEnv: LockEnvironment = systemLockEnvironment,
+    ops: { write?: WriteFn } = {},
   ) {
+    this.write = ops.write ?? defaultWrite;
     this.root = join(dataDir, "tasks");
   }
 
@@ -60,15 +88,61 @@ export class FileTaskStore {
     mkdirSync(this.dir(id), { recursive: true });
   }
 
-  /** Acquire the task's single-writer lock (reclaiming it only if provably stale). */
-  acquire(id: string): AcquiredLock {
+  /**
+   * Acquire the task's single-writer lock (reclaiming it only if provably
+   * stale). Under the lock, an unfinished final event line left by a crash is
+   * trimmed (C1) so later appends cannot be glued onto it.
+   */
+  acquire(id: string): AcquiredLock & { tailRepair?: TailRepair } {
     const lock = acquireLock(join(this.dir(id), "lock"), this.lockEnv);
     const release = () => {
       this.held.delete(release);
       lock.release();
     };
     this.held.add(release);
-    return { ...lock, release };
+    let tailRepair: TailRepair | undefined;
+    try {
+      tailRepair = this.repairTail(id);
+    } catch (err) {
+      release();
+      throw err;
+    }
+    return { ...lock, release, tailRepair };
+  }
+
+  /**
+   * Trim ONLY an unfinished final line: bytes after the last newline, or a
+   * newline-terminated final line that does not parse. Corrupt lines earlier
+   * in the log are left alone (and make load() fail). Call only under the lock.
+   */
+  private repairTail(id: string): TailRepair | undefined {
+    const p = join(this.dir(id), "events.jsonl");
+    if (!existsSync(p)) return undefined;
+    const buf = readFileSync(p);
+    if (buf.length === 0) return undefined;
+    let keep: number;
+    if (buf[buf.length - 1] !== 0x0a) {
+      keep = buf.lastIndexOf(0x0a) + 1; // 0 if no newline at all
+    } else {
+      const prev = buf.lastIndexOf(0x0a, buf.length - 2) + 1;
+      const last = buf.subarray(prev, buf.length - 1).toString("utf8");
+      if (last.trim() === "") return undefined;
+      try {
+        JSON.parse(last);
+        return undefined;
+      } catch {
+        keep = prev;
+      }
+    }
+    const fragment = buf.subarray(keep).toString("utf8");
+    const fd = openSync(p, "r+");
+    try {
+      ftruncateSync(fd, keep);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    return { bytesRemoved: buf.length - keep, fragment: fragment.slice(0, 200) };
   }
 
   /** Back-compat helper: acquire and return the release function. */
@@ -109,7 +183,7 @@ export class FileTaskStore {
   append(id: string, event: TaskEvent): void {
     const fd = openSync(join(this.dir(id), "events.jsonl"), "a");
     try {
-      writeSync(fd, `${JSON.stringify(event)}\n`);
+      writeAll(fd, `${JSON.stringify(event)}\n`, "events.jsonl", this.write);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -140,7 +214,7 @@ export class FileTaskStore {
   }
 
   writeSnapshot(id: string, record: TaskRecord): void {
-    writeJsonAtomic(join(this.dir(id), "task.json"), record);
+    writeJsonAtomic(join(this.dir(id), "task.json"), record, this.write);
   }
 
   list(): string[] {
@@ -149,11 +223,11 @@ export class FileTaskStore {
   }
 }
 
-export function writeJsonAtomic(path: string, value: unknown): void {
+export function writeJsonAtomic(path: string, value: unknown, write: WriteFn = defaultWrite): void {
   const tmp = `${path}.${process.pid}.tmp`;
   const fd = openSync(tmp, "w");
   try {
-    writeSync(fd, `${JSON.stringify(value, null, 2)}\n`);
+    writeAll(fd, `${JSON.stringify(value, null, 2)}\n`, tmp, write);
     fsyncSync(fd);
   } finally {
     closeSync(fd);

@@ -33,11 +33,14 @@ export const EXIT_LOCKED = 7;
 
 export function formatTask(t: TaskRecord): string {
   const lines = [
-    `task ${t.id} (${t.name}): ${t.status}${t.statusReason ? ` — ${t.statusReason}` : ""}`,
+    `task ${t.id} (${t.name}): ${t.status}${t.statusReason ? ` — ${t.statusReason}` : ""}${t.simulated ? " [SIMULATED: contains dry-run steps that were NOT executed]" : ""}`,
     `  usage: attempts ${t.usage.attemptsTotal}/${t.limits.maxAttemptsTotal}, tool calls ${t.usage.toolCalls}/${t.limits.maxToolCalls}, active ${Math.round(t.usage.activeMs / 1000)}s/${Math.round(t.limits.maxDurationMs / 1000)}s`,
   ];
   for (const s of t.steps) {
-    const extra = s.outcomeUnknown ? " outcomeUnknown=true" : "";
+    const extra =
+      (s.outcomeUnknown ? " outcomeUnknown=true" : "") +
+      (s.simulated ? " SIMULATED (dry-run; not executed)" : "") +
+      (s.usedSimulatedInput ? " input-from-simulated-step" : "");
     const out = s.output !== undefined ? ` → ${JSON.stringify(s.output.length > 200 ? `${s.output.slice(0, 200)}…` : s.output)}` : "";
     lines.push(`  - ${s.id} [${s.kind}] ${s.status} (attempts ${s.attempts})${extra}${s.error ? ` error: ${s.error}` : ""}${out}`);
   }

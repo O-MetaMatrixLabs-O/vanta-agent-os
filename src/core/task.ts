@@ -13,7 +13,7 @@ import type { JsonValue, RiskLevel } from "./types.js";
 export type TaskId = string;
 
 /**
- * Task status machine (Phase 0 — types only; transitions implemented in Phase 3).
+ * Task status enum (Phase 0). Transitions are enforced by the Phase 2 Task Engine (`src/tasks/types.ts`); PLANNING, OBSERVING, EVALUATING and RETRYING are reserved.
  */
 export enum TaskStatus {
   CREATED = "CREATED",

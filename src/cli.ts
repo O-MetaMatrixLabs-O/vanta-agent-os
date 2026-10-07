@@ -110,9 +110,10 @@ async function main(): Promise<number> {
     if (needsApproval.length > 0) {
       process.stderr.write(
         `[vanta] APPROVAL REQUIRED: ${needsApproval.map((t) => t.toolName).join(", ")} was NOT executed. ` +
-          `Autonomy level ${config.autonomyLevel} requires manual confirmation for every tool call, and Phase 1 ` +
-          `has no interactive approval (IDEA-005). To allow risk-0 tools explicitly for this run: ` +
-          `VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "..."\n`,
+          `Autonomy level ${config.autonomyLevel} requires manual confirmation for every tool call, and there is ` +
+          `no approval mechanism yet (scoped approvals are the planned next capability). Changing the autonomy level ` +
+          `(e.g. VANTA_AUTONOMY_LEVEL=1, which permits risk-0 tools) is a deliberate configuration change for the ` +
+          `whole process, NOT an approval of this call.\n`,
       );
     }
     return 0;

@@ -68,7 +68,7 @@ export interface ToolInvocationResult {
   error?: string;
   validationErrors?: string[];
   permission?: PermissionDecision;
-  /** Task-state equivalent for approval_required results (Phase 3 Task Manager). */
+  /** Task-state equivalent for approval_required results (used by the Phase 2 Task Engine). */
   taskState?: "AWAITING_APPROVAL";
   /** Set for tool_error / timeout / cancelled-after-execution. */
   failureKind?: ToolFailureKind;
@@ -179,7 +179,7 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
         taskState: "AWAITING_APPROVAL",
         executed: false,
         permission,
-        error: `${permission.reason}. No interactive approval in Phase 1 (see IDEA-005); not executed.`,
+        error: `${permission.reason}. No approval mechanism exists yet; not executed. Changing autonomy is configuration, not approval.`,
       });
     }
 

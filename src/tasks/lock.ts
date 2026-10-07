@@ -130,7 +130,8 @@ export interface AcquiredLock {
 function writeExclusive(path: string, content: string): void {
   const fd = openSync(path, "wx");
   try {
-    writeSync(fd, content);
+    const wrote = writeSync(fd, content);
+    if (wrote !== Buffer.byteLength(content)) throw new Error(`short write to ${path}`);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
