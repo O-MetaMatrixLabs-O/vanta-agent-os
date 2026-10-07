@@ -1,0 +1,106 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TASK_LIMIT_SPECS, type TaskLimits } from "../../src/config/schema.js";
+import type { AutonomyLevel, JsonValue, RiskLevel } from "../../src/core/types.js";
+import { VantaRuntime } from "../../src/core/runtime.js";
+import type { ModelGenerateRequest, ModelGenerateResult, ModelProvider } from "../../src/model/types.js";
+import { silentLogger } from "../../src/observability/logger.js";
+import { DefaultToolOrchestrator, type ToolExecutionOutput } from "../../src/tools/orchestrator.js";
+import { PolicyPermissionEngine } from "../../src/tools/permissions.js";
+import { InMemoryToolRegistry } from "../../src/tools/registry.js";
+import { FakeClock } from "../../src/tasks/clock.js";
+import { TaskEngine } from "../../src/tasks/engine.js";
+import { FileTaskStore } from "../../src/tasks/store.js";
+import { ScriptedModelProvider } from "../helpers/fakes.js";
+
+export const DEFAULT_LIMITS: TaskLimits = Object.fromEntries(
+  Object.entries(TASK_LIMIT_SPECS).map(([k, v]) => [k, v.def]),
+) as unknown as TaskLimits;
+
+export type Handler = (args: Record<string, JsonValue>, ctx: { signal: AbortSignal }) => Promise<ToolExecutionOutput> | ToolExecutionOutput;
+
+export interface ToolCallRecord {
+  name: string;
+  args: Record<string, JsonValue>;
+  signal: AbortSignal;
+}
+
+/** Native test tools. Idempotency is declared explicitly per tool, never derived from risk. */
+const TOOLS: { name: string; risk: RiskLevel; idempotent?: boolean }[] = [
+  { name: "read_a", risk: 0, idempotent: true },
+  { name: "read_b", risk: 0 }, // risk 0 but NOT declared idempotent
+  { name: "write_x", risk: 1 },
+];
+
+export function tmpDataDir(): string {
+  return mkdtempSync(join(tmpdir(), "vanta-tasks-"));
+}
+
+export function makeEnv(opts: {
+  dir?: string;
+  autonomy?: AutonomyLevel;
+  limits?: Partial<TaskLimits>;
+  handlers?: Record<string, Handler>;
+  model?: ModelProvider;
+  modelScript?: Array<ModelGenerateResult | ((req: ModelGenerateRequest) => ModelGenerateResult)>;
+  clock?: FakeClock;
+  calls?: ToolCallRecord[];
+  toolTimeoutMs?: number;
+}) {
+  const dir = opts.dir ?? tmpDataDir();
+  const clock = opts.clock ?? new FakeClock();
+  const calls = opts.calls ?? [];
+  const registry = new InMemoryToolRegistry();
+  for (const t of TOOLS) {
+    registry.register({
+      name: t.name,
+      description: t.name,
+      parameters: { type: "object", properties: { text: { type: "string" } }, additionalProperties: false },
+      riskLevel: t.risk,
+      source: "native",
+      idempotent: t.idempotent,
+    });
+  }
+  const handlers = opts.handlers ?? {};
+  const orchestrator = new DefaultToolOrchestrator({
+    registry,
+    permissions: new PolicyPermissionEngine({ autonomyLevel: opts.autonomy ?? 0 }),
+    executors: {
+      native: {
+        async execute(tool, args, { signal }) {
+          calls.push({ name: tool.name, args, signal });
+          const h = handlers[tool.name];
+          return h ? h(args, { signal }) : { isError: false, content: `${tool.name}:${JSON.stringify(args)}` };
+        },
+      },
+    },
+    logger: silentLogger,
+    timeoutMs: opts.toolTimeoutMs ?? 60_000,
+    dryRun: false,
+  });
+  const model = opts.model ?? new ScriptedModelProvider(opts.modelScript ?? []);
+  const runtime = new VantaRuntime({ model, registry, orchestrator, logger: silentLogger });
+  const store = new FileTaskStore(dir);
+  const engine = new TaskEngine({
+    store,
+    tools: orchestrator,
+    toolMetadata: registry,
+    model: runtime,
+    limits: { ...DEFAULT_LIMITS, ...opts.limits },
+    clock,
+    logger: silentLogger,
+  });
+  return { dir, clock, calls, registry, orchestrator, engine, store, model };
+}
+
+/** Promise that never settles until the signal aborts; resolves to an aborted-style result. */
+export function hangUntilAbort(onStart?: () => void): Handler {
+  return (_args, { signal }) =>
+    new Promise((resolve) => {
+      onStart?.();
+      signal.addEventListener("abort", () => resolve({ isError: true, content: "aborted" }), { once: true });
+    });
+}
+
+export const flush = () => new Promise((r) => setImmediate(r));

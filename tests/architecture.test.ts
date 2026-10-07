@@ -50,4 +50,24 @@ describe("architecture boundaries", () => {
     expect(deps).toContain("../model/types.js");
     expect(deps.some((d) => d.includes("providers"))).toBe(false);
   });
+
+  it("T19 tasks/ never imports mcp/, model providers/ollama, or Permission Engine values", () => {
+    for (const f of files(join(SRC, "tasks"))) {
+      const src = readFileSync(f, "utf8");
+      for (const i of imports(f)) {
+        expect(i, `${relative(SRC, f)} -> ${i}`).not.toMatch(/mcp\/|providers\/|ollama|@modelcontextprotocol/i);
+      }
+      // permissions may only be type-imported (never constructed or called directly)
+      const valueImports = [...src.matchAll(/^import\s+(?!type)[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+      expect(valueImports.filter((i) => /permissions/.test(i))).toEqual([]);
+    }
+  });
+
+  it("T19 tasks/ cannot construct an allow decision; tools run only via the orchestrator", () => {
+    for (const f of files(join(SRC, "tasks"))) {
+      const src = readFileSync(f, "utf8");
+      expect(src).not.toMatch(/kind\s*:\s*["']allow["']/);
+      expect(src).not.toMatch(/PolicyPermissionEngine|\.evaluate\(|\.execute\(|callTool/);
+    }
+  });
 });

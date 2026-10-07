@@ -81,6 +81,7 @@ type Outcome =
 interface Run {
   controller: AbortController;
   reason?: "cancel" | "budget";
+  pauseRequested?: boolean;
 }
 
 export class TaskEngine {
@@ -135,7 +136,7 @@ export class TaskEngine {
   async start(id: string): Promise<TaskRecord> {
     return this.withLock(id, async (t) => {
       if (t.status !== TaskStatus.CREATED) throw new TaskEngineError(`cannot start task in ${t.status}`);
-      return this.execute(t);
+      return this.runTask(t);
     });
   }
 
@@ -151,7 +152,7 @@ export class TaskEngine {
       let t = t0;
       if (t.status === TaskStatus.EXECUTING) t = this.recover(t);
       if (t.status === TaskStatus.PAUSED) {
-        return this.execute(t);
+        return this.runTask(t);
       }
       if (t.status === TaskStatus.AWAITING_APPROVAL) {
         const idx = t.steps.findIndex((s) => s.status === "AWAITING_APPROVAL");
@@ -163,10 +164,18 @@ export class TaskEngine {
           this.logger.warn("task.resume_rejected", { fields: { taskId: t.id, step: spec.id, decision: decision.kind, reason: decision.reason } });
           return t;
         }
-        return this.execute(t);
+        return this.runTask(t);
       }
       return t; // BLOCKED / terminal: nothing to do
     });
+  }
+
+  /** Cooperative pause of a running task: takes effect at the next step boundary; never aborts a step. */
+  pause(id: string): boolean {
+    const run = this.runs.get(id);
+    if (!run) return false;
+    run.pauseRequested = true;
+    return true;
   }
 
   /**
@@ -240,7 +249,7 @@ export class TaskEngine {
     return this.status(t, TaskStatus.PAUSED, "recovered_after_crash");
   }
 
-  private async execute(t: TaskRecord): Promise<TaskRecord> {
+  private async runTask(t: TaskRecord): Promise<TaskRecord> {
     const run: Run = { controller: new AbortController() };
     this.runs.set(t.id, run);
     try {
@@ -249,6 +258,7 @@ export class TaskEngine {
         const spec = t.definition.steps[i] as StepSpec;
         if ((t.steps[i] as { status: StepStatus }).status === "SUCCEEDED") continue;
         if (run.controller.signal.aborted) return this.stopForAbort(t, run);
+        if (run.pauseRequested) return this.status(t, TaskStatus.PAUSED, "paused_by_owner");
         const r = await this.runStep(t, spec, run);
         t = r.t;
         if (!r.continue) return t;
