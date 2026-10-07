@@ -84,6 +84,27 @@ All task tests are hermetic: temp data dir, `FakeClock`, scripted model, fake na
 | T28 BLOCKED cannot be cancelled or resumed | *T14 … ; T28 …* |
 | T29 limits from env, clamped, snapshotted at creation | *T29 …* |
 
+### Stage 0 shared security setup tests (P4)
+
+| Item | Test |
+|---|---|
+| Only `src/security/setup.ts` constructs a Permission Engine (or implements one) or the orchestrator | `architecture.test.ts` › *S0-1* |
+| Production code never uses the unsealed `createSecurityCore` | *S0-1b* |
+| CLI roots build via the factory (twice: chat + task), displayed autonomy from the snapshot | *S0-2* |
+| Factory/snapshot contain no `evaluate` calls or decision literals | *S0-3b* |
+| `security/` imports no CLI, `tasks/`, providers, approvals; PE never imports `security/` | *S0-4* |
+| No import cycles in `src/` | *S0-4b* |
+| `tasks/` only type-imports `tools/`, never `security/` | *S0-5* |
+| Permission Engine never references idempotency | *S0-13* |
+| Snapshot deep-frozen, copy semantics; PE keeps a defensive copy | `security-setup.test.ts` › *S0-6*, *S0-6b* |
+| Setup object frozen, exact members, no function members (no autonomy-raise API); factory never evaluates (spy) | *S0-a*, *S0-b* |
+| Displayed autonomy == enforced (snapshot identity); both entry points derive equal snapshots | *S0-9*, *S0-8* |
+| Registry sealed; classification and idempotency metadata preserved; unclassified denied | *S0-10*, *S0-11* |
+| Dry-run sourced from the snapshot, never bypasses policy | *S0-12* |
+| Full ADR-012 parity matrix (1200 cases) + rule spot-checks | *S0-7* |
+
+Mutation checks (2026-10-07): 13 injected violations (a PE or orchestrator constructed outside setup, a rogue `PermissionEngine` implementation, an unfrozen snapshot, no seal, no defensive copy, the factory evaluating, the PE referencing idempotency, autonomy displayed from config, an import cycle, an exposed autonomy setter, a PE rule change, the CLI using `createSecurityCore`) were each caught, then reverted.
+
 ### Phase 2.1 hardening tests (ADR-015)
 
 | Item | Test (`tasks/hardening.test.ts`) |

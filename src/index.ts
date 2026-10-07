@@ -100,3 +100,23 @@ export {
 export function getPhaseInfo(): { phase: number; name: string; status: string } {
   return { phase: 2, name: "Task Engine", status: "bounded-sequential" };
 }
+
+// Stage 0 (P4): the supported production construction path for security state.
+// The direct constructors above remain exported for compatibility and tests.
+export {
+  createSecuritySetup,
+  createSecurityCore,
+  type SecuritySetup,
+  type SecuritySetupInput,
+  type SecurityCore,
+  type SecurityCoreInput,
+  type ToolMetadata,
+  type ToolMetadataLookup,
+} from "./security/setup.js";
+export {
+  createPolicySnapshot,
+  POLICY_VERSION,
+  type PolicySnapshot,
+  type PolicySnapshotInput,
+} from "./security/policy-snapshot.js";
+export { RegistrySealedError, type ReadonlyToolRegistry } from "./tools/registry.js";

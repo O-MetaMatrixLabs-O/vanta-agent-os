@@ -8,6 +8,18 @@ once releases begin.
 
 ## [Unreleased]
 
+### Stage 0 — Shared security setup (P4 / IDEA-019, 2026-10-07)
+
+- **Added:** `src/security/policy-snapshot.ts` (deep-frozen `PolicySnapshot`, `POLICY_VERSION = 1`) and `src/security/setup.ts` (`createSecuritySetup`, the single construction path; `createSecurityCore` for test harnesses only).
+- **Changed:**
+  - `cli.ts` (both roots) builds through the factory.
+  - `taskMain` takes the policy snapshot (a number is still accepted).
+  - `PolicyPermissionEngine` keeps a frozen copy of its policy; its rules are unchanged.
+  - `InMemoryToolRegistry` gains `seal()`, `RegistrySealedError` and a `ReadonlyToolRegistry` type.
+  - New exports were added; existing constructor exports are kept.
+- **Not changed:** the Task Engine (`src/tasks/**`), env vars, file and event formats, MCP connection timing, approval behavior.
+- **Tests:** architecture boundaries S0-1…S0-13, `tests/security-setup.test.ts` (incl. the 1200-case ADR-012 parity matrix); the test helpers build through the factory.
+
 ### Phase 2.1 — Task Engine hardening (ADR-015, 2026-10-07)
 
 - **C1:** crash-safe event-log tail repair under the lock (`log_tail_repaired`); `ShortWriteError` for short writes; mid-log corruption still fatal.

@@ -6,9 +6,9 @@ import type { AutonomyLevel, JsonValue, RiskLevel } from "../../src/core/types.j
 import { VantaRuntime } from "../../src/core/runtime.js";
 import type { ModelGenerateRequest, ModelGenerateResult, ModelProvider } from "../../src/model/types.js";
 import { silentLogger } from "../../src/observability/logger.js";
-import { DefaultToolOrchestrator, type ToolExecutionOutput } from "../../src/tools/orchestrator.js";
-import { PolicyPermissionEngine } from "../../src/tools/permissions.js";
-import { InMemoryToolRegistry } from "../../src/tools/registry.js";
+import { createPolicySnapshot } from "../../src/security/policy-snapshot.js";
+import { createSecurityCore } from "../../src/security/setup.js";
+import type { ToolExecutionOutput } from "../../src/tools/orchestrator.js";
 import { FakeClock } from "../../src/tasks/clock.js";
 import { TaskEngine } from "../../src/tasks/engine.js";
 import { FileTaskStore } from "../../src/tasks/store.js";
@@ -55,7 +55,20 @@ export function makeEnv(opts: {
   const dir = opts.dir ?? tmpDataDir();
   const clock = opts.clock ?? new FakeClock();
   const calls = opts.calls ?? [];
-  const registry = new InMemoryToolRegistry();
+  const handlers = opts.handlers ?? {};
+  // Built through the shared security setup (Stage 0), so tested wiring == production wiring.
+  const { registry, orchestrator } = createSecurityCore({
+    policy: createPolicySnapshot({ autonomyLevel: opts.autonomy ?? 0, dryRun: opts.dryRun ?? false }),
+    logger: silentLogger,
+    toolTimeoutMs: opts.toolTimeoutMs ?? 60_000,
+    nativeExecutor: {
+      async execute(tool, args, { signal }) {
+        calls.push({ name: tool.name, args, signal });
+        const h = handlers[tool.name];
+        return h ? h(args, { signal }) : { isError: false, content: `${tool.name}:${JSON.stringify(args)}` };
+      },
+    },
+  });
   for (const t of TOOLS) {
     registry.register({
       name: t.name,
@@ -66,23 +79,6 @@ export function makeEnv(opts: {
       idempotent: t.idempotent,
     });
   }
-  const handlers = opts.handlers ?? {};
-  const orchestrator = new DefaultToolOrchestrator({
-    registry,
-    permissions: new PolicyPermissionEngine({ autonomyLevel: opts.autonomy ?? 0 }),
-    executors: {
-      native: {
-        async execute(tool, args, { signal }) {
-          calls.push({ name: tool.name, args, signal });
-          const h = handlers[tool.name];
-          return h ? h(args, { signal }) : { isError: false, content: `${tool.name}:${JSON.stringify(args)}` };
-        },
-      },
-    },
-    logger: silentLogger,
-    timeoutMs: opts.toolTimeoutMs ?? 60_000,
-    dryRun: opts.dryRun ?? false,
-  });
   const model = opts.model ?? new ScriptedModelProvider(opts.modelScript ?? []);
   const runtime = new VantaRuntime({ model, registry, orchestrator, logger: silentLogger });
   const store = new FileTaskStore(dir, opts.lockEnv);

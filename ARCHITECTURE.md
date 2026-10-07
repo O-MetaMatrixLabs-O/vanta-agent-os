@@ -192,6 +192,13 @@ Divergences from the conceptual diagram in Phase 1: there is no Gateway layer ye
   - Model-step logs carry `taskId`/`stepId`/`attempt` (`TurnOptions.logContext`).
   - Dry-run steps are marked `simulated` on the task and step.
 - **Direction (ADR-016, not implemented):** Risk, Autonomy, Approval and Provenance are separate concepts. Scoped Approvals are the next capability. A shared composition root (P4) comes before MCP config or a Gateway.
+- **Stage 0, shared security setup (P4 / IDEA-019):**
+  - `src/security/setup.ts` `createSecuritySetup` is the ONLY construction path for the security state: the deep-frozen `PolicySnapshot` (`src/security/policy-snapshot.ts`: `policyVersion`, autonomy, allowlist, denylist, dry-run), the Permission Engine, the tool registry (sealed after registration), the orchestrator, and a read-only `ToolMetadataLookup`.
+  - Both CLI roots (chat turn and `task`) use it. The autonomy shown to the user is read from the same snapshot the Permission Engine was built from.
+  - The factory constructs and never decides. The Permission Engine remains the sole authority, keeps a frozen copy of its policy, and its rules are unchanged.
+  - Idempotency is metadata only and never an authorization input (ADR-014 A4).
+  - `createSecurityCore` (unsealed) exists only for test harnesses that register tools incrementally. Production code may not use it (architecture test).
+  - The native-tool classification default (`orchestrator.ts:310`, native tools treated as classified) is unchanged and flagged for review in ADR-017 Stage 2.
 - `src/tasks/lock.ts`: the lock owner record, staleness assessment (injectable `LockEnvironment`), race-checked reclaim, and owner-only release.
 - **'Sent' checkpoint invariant:** the checkpoint must be durably persisted before the external request is initiated. If it cannot be durably persisted, the external request MUST NOT be sent (ADR-014 A1).
 - **Dispatch point:** `ToolInvocationRequest.onDispatch`, `ToolExecutor.reportsDispatch` and `ToolInvocationResult.dispatched`. The engine writes `step_dispatched` before the request is sent, so recovery can tell intent-only from dispatched.

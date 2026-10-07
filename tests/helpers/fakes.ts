@@ -9,9 +9,11 @@ import type {
   ModelProvider,
 } from "../../src/model/types.js";
 import { createLogger, createMemorySink, type Logger, type StructuredLog } from "../../src/observability/logger.js";
-import { DefaultToolOrchestrator, type ToolExecutor } from "../../src/tools/orchestrator.js";
-import { PolicyPermissionEngine, type PermissionPolicy } from "../../src/tools/permissions.js";
-import { InMemoryToolRegistry } from "../../src/tools/registry.js";
+import { createPolicySnapshot } from "../../src/security/policy-snapshot.js";
+import { createSecurityCore } from "../../src/security/setup.js";
+import type { DefaultToolOrchestrator, ToolExecutor } from "../../src/tools/orchestrator.js";
+import type { PermissionPolicy } from "../../src/tools/permissions.js";
+import type { InMemoryToolRegistry } from "../../src/tools/registry.js";
 
 /** Provider-agnostic fake: returns scripted results and records requests. */
 export class ScriptedModelProvider implements ModelProvider {
@@ -58,17 +60,21 @@ export function createHarness(opts: {
 } = {}): Harness {
   const { sink, entries } = createMemorySink();
   const logger = createLogger({ level: "debug", sink });
-  const registry = new InMemoryToolRegistry();
   const gateway = new SdkMcpGateway(logger);
+  // Built through the shared security setup (Stage 0), so tested wiring == production wiring.
   // Default mirrors production: autonomy 0 (manual confirmation for every call).
-  const permissions = new PolicyPermissionEngine({ autonomyLevel: 0, ...opts.policy });
-  const orchestrator = new DefaultToolOrchestrator({
-    registry,
-    permissions,
-    executors: { mcp: gateway, native: opts.native },
+  // createSecurityCore leaves the registry unsealed because tests register tools incrementally.
+  const { registry, orchestrator } = createSecurityCore({
+    policy: createPolicySnapshot({
+      autonomyLevel: opts.policy?.autonomyLevel ?? 0,
+      toolAllowlist: opts.policy?.allowlist,
+      toolDenylist: opts.policy?.denylist,
+      dryRun: opts.dryRun ?? false,
+    }),
     logger,
-    timeoutMs: opts.timeoutMs ?? 2_000,
-    dryRun: opts.dryRun ?? false,
+    toolTimeoutMs: opts.timeoutMs ?? 2_000,
+    mcpGateway: gateway,
+    nativeExecutor: opts.native,
   });
   return { registry, gateway, orchestrator, logger, logs: entries };
 }

@@ -13,6 +13,7 @@
  * unverifiable owner: 7. Usage: 64.
  */
 
+import type { PolicySnapshot } from "./security/policy-snapshot.js";
 import { readFileSync } from "node:fs";
 import { TaskEngineError, type TaskEngine } from "./tasks/engine.js";
 import { TaskLockedError } from "./tasks/store.js";
@@ -59,9 +60,14 @@ function explain(t: TaskRecord, autonomyLevel: number): string {
   return "";
 }
 
-export async function taskMain(argv: string[], engine: () => Promise<TaskEngine>, autonomyLevel: number): Promise<number> {
+/**
+ * `policy` is the same frozen snapshot the Permission Engine was built from, so the
+ * displayed autonomy equals the enforced one (Stage 0). A bare number is still
+ * accepted for backward compatibility (tests); production passes the snapshot.
+ */
+export async function taskMain(argv: string[], engine: () => Promise<TaskEngine>, policy: Pick<PolicySnapshot, "autonomyLevel"> | number): Promise<number> {
   try {
-    return await taskCommand(argv, engine, autonomyLevel);
+    return await taskCommand(argv, engine, typeof policy === "number" ? policy : policy.autonomyLevel);
   } catch (err) {
     if (err instanceof TaskLockedError) {
       process.stderr.write(`[vanta] ${err.message}\n`);

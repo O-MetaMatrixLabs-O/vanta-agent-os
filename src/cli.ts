@@ -8,7 +8,8 @@
  *   npm run vanta -- task run examples/tasks/time-pair.json   # Phase 2 Task Engine (see cli-task.ts)
  *
  * This is the ONLY place that picks concrete implementations (Ollama, the
- * in-repo MCP server). Answer goes to stdout; structured logs go to stderr.
+ * in-repo MCP server). Security state (policy, Permission Engine, registry,
+ * orchestrator) is built ONLY via createSecuritySetup (Stage 0 / P4). Answer goes to stdout; structured logs go to stderr.
  */
 
 import { taskMain } from "./cli-task.js";
@@ -19,9 +20,8 @@ import { timeServerStdioConfig } from "./mcp/servers/time-server-config.js";
 import { OllamaProvider } from "./model/providers/ollama.js";
 import { ModelError } from "./model/types.js";
 import { createLogger } from "./observability/logger.js";
-import { DefaultToolOrchestrator } from "./tools/orchestrator.js";
-import { PolicyPermissionEngine } from "./tools/permissions.js";
-import { InMemoryToolRegistry } from "./tools/registry.js";
+import { createPolicySnapshot } from "./security/policy-snapshot.js";
+import { createSecuritySetup } from "./security/setup.js";
 import { TaskEngine } from "./tasks/engine.js";
 import { FileTaskStore } from "./tasks/store.js";
 
@@ -69,33 +69,22 @@ async function main(): Promise<number> {
     timeoutMs: config.modelTimeoutMs,
   });
 
-  const registry = new InMemoryToolRegistry();
+  const policy = createPolicySnapshot(config);
   const gateway = new SdkMcpGateway(logger);
-  const permissions = new PolicyPermissionEngine({
-    autonomyLevel: config.autonomyLevel,
-    allowlist: config.toolAllowlist,
-    denylist: config.toolDenylist,
-  });
-  const orchestrator = new DefaultToolOrchestrator({
-    registry,
-    permissions,
-    executors: { mcp: gateway },
-    logger,
-    timeoutMs: config.toolTimeoutMs,
-    dryRun: config.dryRun,
-  });
 
   try {
-    if (args.toolsEnabled) {
-      const serverConfig = timeServerStdioConfig();
-      await gateway.connect(serverConfig);
-      await gateway.registerTools(serverConfig.id, registry);
-    }
+    const security = await createSecuritySetup({
+      policy,
+      logger,
+      toolTimeoutMs: config.toolTimeoutMs,
+      mcpGateway: gateway,
+      mcpServers: args.toolsEnabled ? [timeServerStdioConfig()] : [],
+    });
 
     const runtime = new VantaRuntime({
       model,
-      registry,
-      orchestrator,
+      registry: security.registry,
+      orchestrator: security.orchestrator,
       logger,
       maxToolCallsPerTurn: config.maxToolCallsPerTurn,
     });
@@ -110,7 +99,7 @@ async function main(): Promise<number> {
     if (needsApproval.length > 0) {
       process.stderr.write(
         `[vanta] APPROVAL REQUIRED: ${needsApproval.map((t) => t.toolName).join(", ")} was NOT executed. ` +
-          `Autonomy level ${config.autonomyLevel} requires manual confirmation for every tool call, and there is ` +
+          `Autonomy level ${security.policy.autonomyLevel} requires manual confirmation for every tool call, and there is ` +
           `no approval mechanism yet (scoped approvals are the planned next capability). Changing the autonomy level ` +
           `(e.g. VANTA_AUTONOMY_LEVEL=1, which permits risk-0 tools) is a deliberate configuration change for the ` +
           `whole process, NOT an approval of this call.\n`,
@@ -132,43 +121,40 @@ async function main(): Promise<number> {
 async function runTaskCli(argv: string[]): Promise<number> {
   const config = loadConfigFromEnv();
   const logger = createLogger({ level: config.logLevel });
-  const registry = new InMemoryToolRegistry();
+  const policy = createPolicySnapshot(config);
   const gateway = new SdkMcpGateway(logger);
-  const permissions = new PolicyPermissionEngine({
-    autonomyLevel: config.autonomyLevel,
-    allowlist: config.toolAllowlist,
-    denylist: config.toolDenylist,
-  });
-  const orchestrator = new DefaultToolOrchestrator({
-    registry,
-    permissions,
-    executors: { mcp: gateway },
-    logger,
-    timeoutMs: config.toolTimeoutMs,
-    dryRun: config.dryRun,
-  });
   const model = new OllamaProvider({ baseUrl: config.modelEndpoint, model: config.modelName, timeoutMs: config.modelTimeoutMs });
-  const runtime = new VantaRuntime({ model, registry, orchestrator, logger, maxToolCallsPerTurn: config.maxToolCallsPerTurn });
   const build = async () => {
-    if (argv[0] !== "status" && argv[0] !== "pause") {
-      const serverConfig = timeServerStdioConfig();
-      await gateway.connect(serverConfig);
-      await gateway.registerTools(serverConfig.id, registry);
-    }
+    // MCP connection timing unchanged: only for subcommands that may execute tools.
+    const connectTools = argv[0] !== "status" && argv[0] !== "pause";
+    const security = await createSecuritySetup({
+      policy,
+      logger,
+      toolTimeoutMs: config.toolTimeoutMs,
+      mcpGateway: gateway,
+      mcpServers: connectTools ? [timeServerStdioConfig()] : [],
+    });
+    const runtime = new VantaRuntime({
+      model,
+      registry: security.registry,
+      orchestrator: security.orchestrator,
+      logger,
+      maxToolCallsPerTurn: config.maxToolCallsPerTurn,
+    });
     const store = new FileTaskStore(config.dataDir);
     // Release only locks this process owns, on any exit path.
     process.once("exit", () => store.releaseAll());
     return new TaskEngine({
       store,
-      tools: orchestrator,
-      toolMetadata: registry,
+      tools: security.orchestrator,
+      toolMetadata: security.toolMetadata,
       model: runtime,
       limits: config.taskLimits,
       logger,
     });
   };
   try {
-    return await taskMain(argv, build, config.autonomyLevel);
+    return await taskMain(argv, build, policy);
   } catch (err) {
     process.stderr.write(`[vanta] error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;

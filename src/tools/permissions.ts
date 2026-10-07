@@ -76,7 +76,16 @@ export class PolicyPermissionEngine implements PermissionEngine {
   private readonly allow?: ReadonlySet<string>;
   private readonly deny: ReadonlySet<string>;
 
-  constructor(private readonly policy: PermissionPolicy) {
+  private readonly policy: Readonly<PermissionPolicy>;
+
+  constructor(policy: PermissionPolicy) {
+    // Defensive frozen copy (Stage 0): later mutation of the caller's object can
+    // never change effective authority. Rules below are unchanged.
+    this.policy = Object.freeze({
+      autonomyLevel: policy.autonomyLevel,
+      allowlist: policy.allowlist ? Object.freeze([...policy.allowlist]) : undefined,
+      denylist: Object.freeze([...(policy.denylist ?? [])]),
+    });
     this.allow = policy.allowlist ? new Set(policy.allowlist) : undefined;
     this.deny = new Set(policy.denylist ?? []);
   }

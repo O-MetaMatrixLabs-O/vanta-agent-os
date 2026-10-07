@@ -28,9 +28,7 @@ export interface ToolDefinition {
   /** When true, tool is eligible for dry-run simulation. */
   supportsDryRun?: boolean;
   /**
-   * Explicit declaration that re-running this tool with the same arguments is
-   * safe (ADR-014 D6). Default false. NEVER inferred from risk level. Only
-   * explicitly idempotent tools may be retried or re-run after interruption.
+   * `idempotent` describes the semantics of repeating an operation; it does not authorize replay or recovery after an unknown outcome (ADR-014 A4).
    */
   idempotent?: boolean;
   /** Informational server annotations (e.g. readOnlyHint). NOT trusted for authorization. */
@@ -44,6 +42,16 @@ export interface ToolRegistry {
   listByRisk(maxRisk: RiskLevel): ToolDefinition[];
 }
 
+/** Read-only view of a registry (no registration). */
+export type ReadonlyToolRegistry = Pick<ToolRegistry, "get" | "list" | "listByRisk">;
+
+export class RegistrySealedError extends Error {
+  constructor(name: string) {
+    super(`Tool registry is sealed; cannot register "${name}"`);
+    this.name = "RegistrySealedError";
+  }
+}
+
 export class DuplicateToolError extends Error {
   constructor(name: string) {
     super(`Tool "${name}" is already registered`);
@@ -53,9 +61,24 @@ export class DuplicateToolError extends Error {
 
 export class InMemoryToolRegistry implements ToolRegistry {
   private tools = new Map<string, ToolDefinition>();
+  private isSealed = false;
 
-  /** Throws DuplicateToolError on name collision (no silent shadowing). */
+  /** True once seal() was called; registration is then refused. */
+  get sealed(): boolean {
+    return this.isSealed;
+  }
+
+  /**
+   * Freeze the tool set (Stage 0): after setup, classification is stable for the
+   * process. Irreversible. Dynamic registration would need its own ADR.
+   */
+  seal(): void {
+    this.isSealed = true;
+  }
+
+  /** Throws DuplicateToolError on name collision (no silent shadowing); RegistrySealedError once sealed. */
   register(tool: ToolDefinition): void {
+    if (this.isSealed) throw new RegistrySealedError(tool.name);
     if (this.tools.has(tool.name)) throw new DuplicateToolError(tool.name);
     this.tools.set(tool.name, tool);
   }
