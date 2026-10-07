@@ -181,6 +181,10 @@ export interface StepRecord {
   /** D5: set when an interrupted non-idempotent step's outcome cannot be established. */
   outcomeUnknown?: boolean;
   lastResultStatus?: string;
+  /** P6: SUCCEEDED by simulation only (dry-run); no external call was made. */
+  simulated?: boolean;
+  /** P6: consumed a `$fromStep` output that was simulated. */
+  usedSimulatedInput?: boolean;
 }
 
 export interface TaskLimitsSnapshot {
@@ -201,6 +205,8 @@ export interface TaskRecord {
   updatedAt: number;
   limits: TaskLimitsSnapshot;
   usage: { attemptsTotal: number; toolCalls: number; activeMs: number };
+  /** P6: true if any step's success was simulated (dry-run). */
+  simulated?: boolean;
   steps: StepRecord[];
   /** Index of the step with an open intent (started, no result), if any. */
   /**
@@ -223,6 +229,8 @@ export type TaskEvent =
   | { type: "lock_reclaimed"; at: number; previousOwner: JsonValue }
   /** A cross-process pause request was applied at a step boundary (audit). */
   | { type: "pause_request_consumed"; at: number; requestedAt?: number }
+  /** An unfinished final log line (crash mid-append) was trimmed under the lock (audit). */
+  | { type: "log_tail_repaired"; at: number; bytesRemoved: number; fragment: string }
   | {
       type: "step_finished";
       at: number;
@@ -235,6 +243,10 @@ export type TaskEvent =
       error?: string;
       outcomeUnknown?: boolean;
       resultStatus?: string;
+      /** P6: the step was simulated (dry-run); nothing was executed. */
+      simulated?: boolean;
+      /** P6: a `$fromStep` input of this step came from a simulated step. */
+      usedSimulatedInput?: boolean;
     }
   | { type: "step_reset"; at: number; stepId: string; reason: string }
   | { type: "active_time"; at: number; ms: number }
@@ -273,6 +285,7 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       break;
     case "lock_reclaimed":
     case "pause_request_consumed":
+    case "log_tail_repaired":
       break;
     case "step_finished": {
       const s = step(e.stepId);
@@ -287,6 +300,11 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       s.error = e.error;
       if (e.outcomeUnknown) s.outcomeUnknown = true;
       s.lastResultStatus = e.resultStatus;
+      if (e.simulated) {
+        s.simulated = true;
+        t.simulated = true;
+      }
+      if (e.usedSimulatedInput) s.usedSimulatedInput = true;
       t.openIntent = undefined;
       break;
     }
