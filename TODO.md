@@ -19,13 +19,16 @@
 - [x] Structured logging with redaction
 - [x] Hermetic tests for all 6 required cases + architecture boundaries
 - [x] ADR-007 to ADR-013; docs updated
-- [ ] Owner review + merge of PR `phase-1-vertical-slice`
+- [x] Owner review + merge of PR #1 (2026-10-07)
 - [ ] Owner run against real Ollama on Raspberry Pi 5 (`npm run test:live` optional)
 
-## Phase 2 — Tool System (blocked on owner go-ahead)
+## Phase 2 (Task Engine) — proposal awaiting owner approval
 
-- Do not start until the owner approves Phase 2 scope.
+- [x] Draft ADR-014 (planning only): docs/adr/ADR-014-task-engine.md
+- [ ] Owner answers the ADR-014 open questions (incl. roadmap numbering vs ROADMAP "Phase 2 = Tool System")
+- [ ] Owner approves ADR-014. **Do not implement before this.**
+- [ ] (After approval) implement the REQUIRED list from ADR-014 §8
 
 ## Parking lot
 
-- Ideas remain in AGENT_IDEAS.md (IDEA-001 to IDEA-007); do not move them here until approved.
+- Ideas remain in AGENT_IDEAS.md (IDEA-001 to IDEA-012); do not move them here until approved.

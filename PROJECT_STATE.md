@@ -4,9 +4,11 @@
 
 ## Current phase
 
-**Phase 1 — Minimum Viable Agent:** **approved for merge by the owner (2026-10-07)**, awaiting merge by the owner. Branch `phase-1-vertical-slice`, PR #1. **Phase 2 has not started.**
+- **Phase 1 (Minimum Viable Agent): merged into `main`** by the owner (PR #1, 2026-10-07).
+- **Phase 2 (Task Engine): proposal only.** ADR-014 ([docs/adr/ADR-014-task-engine.md](./docs/adr/ADR-014-task-engine.md)) is *Proposed — awaiting owner approval*, on branch `phase-2-task-engine-proposal`. **Nothing implemented**; production code and behavior unchanged.
+- **Open question: roadmap numbering.** ROADMAP.md lists Phase 2 = Tool System and Phase 3 = Task Engine, while the owner calls this Phase 2. Most of the original Phase 2 Tool System criteria were met in Phase 1: risk enforcement, permission tests, fail-closed orchestrator, and mock-MCP integration tests. Dry-run for write tools was verified only with a test fixture. The remaining Tool System items exist only as PROPOSED ideas (IDEA-004 to IDEA-007). Options: swap the phases, mark the old Phase 2 as met and retitle it, or call this Phase 3. **Owner decides; the roadmap is not edited.**
 
-Phase 0 is complete. ADR-003 (TypeScript + Node 20+ + Vitest) was accepted by the owner on 2026-10-06. **ADR-012 was revised on 2026-10-07** after the owner rejected the first version: risk and autonomy are now separate, and autonomy 0 requires approval for every tool call. **Phase 2 has not started.**
+Phase 0 is complete. ADR-003 is accepted. ADR-012 was revised and approved on 2026-10-07 and includes a pipeline-ordering addendum.
 
 ## What works
 
@@ -52,15 +54,15 @@ VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "What time is it in Tokyo? Use the get_t
 
 ## Blockers
 
-- None. Revised ADR-012 is approved. On 2026-10-07 a pipeline-ordering clarification was added (identify → permission/risk → authorization decision → validation → execution). At autonomy 0, malformed requests return `approval_required`, not `invalid_arguments`. Phase 1 awaits the owner's merge.
+- Phase 2 implementation is blocked on owner approval of ADR-014 and its open questions, including roadmap numbering.
 
 ## Next actions
 
-1. Owner merges PR #1 and runs it against real Ollama on the Pi 5.
-2. Owner decides on the new PROPOSED ideas (IDEA-004 to IDEA-007).
-3. **Phase 2 (Tool System) starts only after explicit owner go-ahead.**
+1. Owner reviews ADR-014 and answers its open questions (numbering, approval path, model steps, defaults, cancel semantics, idempotency, storage, interface additions).
+2. Owner runs Phase 1 against real Ollama on the Pi 5, if not done yet.
+3. Only after explicit approval: implement Phase 2 per the REQUIRED list in ADR-014.
 
 ## Notes
 
-- Ideas in `AGENT_IDEAS.md` are **not** active requirements.
+- Ideas in `AGENT_IDEAS.md` (now IDEA-001 to IDEA-012) are **not** active requirements.
 - Do not promote scope silently across phases (ADR-006).

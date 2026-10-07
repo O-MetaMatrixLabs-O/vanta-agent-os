@@ -175,3 +175,108 @@ Each idea must include:
 - **Suggested implementation phase:** 2
 - **Status:** PROPOSED
 - **Owner decision:**
+
+---
+
+## IDEA-008
+
+- **ID:** IDEA-008
+- **Date:** 2026-10-07
+- **Title:** Task-level approval resume (bound approvals)
+- **Category:** safety / tasks
+- **Problem:** Under ADR-014, the only way past AWAITING_APPROVAL is to raise autonomy for the whole process and resume.
+- **Proposed capability:** An owner command approves exactly one pending step: approval is bound to taskId, stepId, toolName, and an args hash, and is single-use with an expiry. On resume, the Permission Engine honors the approval token for that call only.
+- **Why useful:** Lets a specific read-only or write step run without globally elevating autonomy.
+- **Architecture impact:** Permission Engine input gains an optional approval token. Task store records approvals. CLI/Gateway command added.
+- **Security implications:** The approval must be unforgeable by the model, stored only through the owner path, and fully audited. It never applies to unknown or unclassified tools.
+- **Resource implications:** Negligible.
+- **Dependencies:** ADR-014 implemented; relates to IDEA-005 (interactive approval).
+- **Potential risks:** Approval fatigue; approval scope creep (blanket approvals).
+- **Estimated complexity:** M
+- **Suggested implementation phase:** 3 (after Task Engine)
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-009
+
+- **ID:** IDEA-009
+- **Date:** 2026-10-07
+- **Title:** Owner resolution of OUTCOME_UNKNOWN steps
+- **Category:** tasks / recovery
+- **Problem:** BLOCKED tasks (an unknown outcome on a non-idempotent step) can only be failed or cancelled in the minimal Task Engine.
+- **Proposed capability:** An owner command chooses `assume_done` (with a manually supplied result), `rerun` (an explicit new attempt), or `fail`. It allows BLOCKED → EXECUTING only through that command.
+- **Why useful:** Recovers long tasks after crashes without redoing completed work.
+- **Architecture impact:** Task state machine (one new allowed transition, owner-only), events, CLI.
+- **Security implications:** `rerun` may duplicate side effects; it requires an explicit owner choice and is audited. Permission is re-evaluated.
+- **Resource implications:** Negligible.
+- **Dependencies:** ADR-014 implemented.
+- **Potential risks:** Wrong manual choice causing duplicate actions.
+- **Estimated complexity:** S–M
+- **Suggested implementation phase:** 3
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-010
+
+- **ID:** IDEA-010
+- **Date:** 2026-10-07
+- **Title:** Cross-process task control and stale-lock detection
+- **Category:** tasks / operations
+- **Problem:** The single-writer lock prevents `vanta task cancel/status` from another shell while a task runs. A hard crash leaves a stale lock.
+- **Proposed capability:** Read-only status from snapshots without taking the lock; cancel via a `cancel.request` marker file polled at step boundaries and during backoff; stale-lock detection by pid liveness and start time.
+- **Why useful:** Practical operation on a headless Pi over SSH.
+- **Architecture impact:** Task store and engine polling; CLI.
+- **Security implications:** Marker files must live inside VANTA_DATA_DIR with owner-only permissions. Stale-lock logic must not break locks held by live processes.
+- **Resource implications:** Minor polling I/O, only at step boundaries.
+- **Dependencies:** ADR-014 implemented.
+- **Potential risks:** Race conditions between marker and engine.
+- **Estimated complexity:** S–M
+- **Suggested implementation phase:** 3
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-011
+
+- **ID:** IDEA-011
+- **Date:** 2026-10-07
+- **Title:** Step output templating between tool steps
+- **Category:** tasks
+- **Problem:** ADR-014 tool steps take literal arguments only. Data flows only into model steps (an auto-appended summary).
+- **Proposed capability:** Restricted references such as `{{steps.<id>.output.<jsonPath>}}` in tool args, resolved after the referenced step succeeded. The resolved args are then schema-validated as usual (after authorization).
+- **Why useful:** Real multi-step chains, such as look up something and then use the result.
+- **Architecture impact:** Task types, engine argument resolution.
+- **Security implications:** Tool output becomes tool input, which is a prompt- and argument-injection vector. It needs strict typing, size limits, and the IDEA-007 hardening.
+- **Resource implications:** Negligible.
+- **Dependencies:** ADR-014 implemented; IDEA-007.
+- **Potential risks:** Injection; confusing failures when referenced output shapes change.
+- **Estimated complexity:** M
+- **Suggested implementation phase:** 3–4
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-012
+
+- **ID:** IDEA-012
+- **Date:** 2026-10-07
+- **Title:** Task event-log compaction and retention
+- **Category:** tasks / storage
+- **Problem:** events.jsonl grows forever. On SD cards, unbounded growth and many small files are undesirable.
+- **Proposed capability:** On reaching a terminal state, optionally compact to a final snapshot plus a summarized audit, and delete or archive tasks older than N days (configurable, default keep).
+- **Why useful:** Bounded disk use on Pi and Termux.
+- **Architecture impact:** Task store.
+- **Security implications:** Retention must not delete audit records the owner wants. Deletion is an explicit config choice.
+- **Resource implications:** Reduces storage. Compaction writes are occasional.
+- **Dependencies:** ADR-014 implemented.
+- **Potential risks:** Losing audit history; bugs in compaction.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** 3+
+- **Status:** PROPOSED
+- **Owner decision:**

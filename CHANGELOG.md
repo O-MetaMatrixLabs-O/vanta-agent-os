@@ -8,6 +8,12 @@ once releases begin.
 
 ## [Unreleased]
 
+### Added — Phase 2 planning (docs only, 2026-10-07)
+
+- ADR-014 (Proposed): smallest viable Task Engine for bounded multi-step tasks. Covers the state machine, JSONL and atomic-snapshot persistence, execution through the ToolOrchestrator only, retry classes and budgets, AbortSignal cancellation, checkpoints and crash recovery, autonomy (ADR-012 unchanged), scope lists, and a test matrix. No code changes.
+- IDEA-008 to IDEA-012 (PROPOSED): bound task-level approvals, owner resolution of unknown outcomes, cross-process task control, step output templating, event-log retention.
+- PROJECT_STATE: Phase 1 merged; roadmap-numbering open question recorded.
+
 ### Added — Phase 1 (Minimum Viable Agent)
 
 - `OllamaProvider` (`src/model/providers/ollama.ts`): `/api/chat` with tools, injectable fetch, normalized `ModelError` codes.
