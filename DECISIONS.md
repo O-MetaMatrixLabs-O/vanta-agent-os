@@ -169,14 +169,25 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 ## ADR-014: Phase 2 (Task Engine), smallest viable bounded multi-step execution
 
 - **Date:** 2026-10-07
-- **Status:** **Proposed — awaiting owner approval.** Planning only; nothing implemented.
+- **Status:** **Accepted 2026-10-07** by the owner, with binding decisions D1–D10 (recorded in the full ADR). Implemented on branch `phase-2-task-engine`.
 - **Full text:** [docs/adr/ADR-014-task-engine.md](./docs/adr/ADR-014-task-engine.md)
+- **Owner decisions (summary):**
+  - D1: roadmap renumbered. Old 1 + old 2 (Tool System) → new Phase 1. Old 3 (Task Engine) → new Phase 2. The number 3 is retired; 4–10 are unchanged.
+  - D2: raising autonomy is **not** approval. `resume` continues only if the current policy permits the pending step; otherwise the task stays AWAITING_APPROVAL with no execution.
+  - D3: a model step is exactly one bounded model call with tools disabled; its output is consumable via `{"$fromStep": id}`. It never generates or modifies steps.
+  - D4: configurable limits. Defaults: 2 attempts per step, 10 attempts per task, 10 tool calls per task, 10-minute wall clock.
+  - D5: an interrupted step on a non-explicitly-idempotent tool sets the task to **BLOCKED** with `outcomeUnknown: true`; it is never success, retried, or re-executed. CANCELLED means a clean stop.
+  - D6: idempotency must be declared explicitly and is never inferred from risk.
+  - D7: JSON task files; data under `VANTA_DATA_DIR/tasks`; retention deferred.
+  - D8: additive type changes only; ADR-012 behavior unchanged.
+  - D9: binding scope boundary.
+  - D10: expanded test matrix.
 - **Summary:**
   - **States:** reuse the existing `TaskStatus` values with no enum changes. CREATED (queued), EXECUTING (running), PAUSED, AWAITING_APPROVAL, BLOCKED (needs owner), and the terminal states COMPLETED / FAILED / CANCELLED. PLANNING is deferred to Phase 4; OBSERVING and EVALUATING merge into EXECUTING; RETRYING becomes a step attempt counter. The transition table is explicit, and every other pair is forbidden.
   - **Persistence:** append-only `events.jsonl` (fsync per event) is the source of truth, with a derived atomic `task.json` snapshot under `VANTA_DATA_DIR/tasks/<id>/`. No database. Single writer, enforced with an `O_EXCL` lockfile.
   - **Execution:** sequential, explicit step list supplied at creation (`tool` and minimal `model` steps; model steps run with tools disabled). Every tool step goes through `ToolOrchestrator`, then the Permission Engine. The engine has no MCP access and cannot construct allow decisions. Model-driven planning is deferred to Phase 4.
   - **Retry:** only model transport errors and timeouts of idempotent tools are retried. `denied`, `approval_required`, `invalid_arguments`, `tool_error`, and the non-transient model errors are never retried. Per-step, per-task, tool-call, and wall-clock budgets apply. No loops.
   - **Cancellation:** cooperative `AbortSignal` from engine → runtime/model fetch and engine → orchestrator → MCP SDK request. Needs a new `ToolInvocationRequest.signal`. An in-flight non-idempotent step is recorded as OUTCOME_UNKNOWN, never success.
-  - **Recovery:** an intent checkpoint is written before each attempt and a result checkpoint after it. On boot, nothing auto-resumes. An open intent on an idempotent risk-0 step pauses the task; an open intent on a non-idempotent step blocks it. Permission is re-evaluated on every attempt and after recovery.
+  - **Recovery:** an intent checkpoint is written before each attempt and a result checkpoint after it. On boot, nothing auto-resumes. An open intent on an explicitly idempotent step pauses the task; an open intent on any other step blocks it. Permission is re-evaluated on every attempt and after recovery.
   - **Autonomy:** ADR-012 is unchanged. At autonomy 0, a tool step stops the task in AWAITING_APPROVAL with zero executor calls. No approval mechanism is added (IDEA-005; IDEA-008 proposed).
-- **Open questions:** see the full ADR. They include **roadmap numbering**: ROADMAP lists Phase 2 = Tool System and Phase 3 = Task Engine. Most of the original Phase 2 criteria were met in Phase 1. The owner decides; the roadmap has not been edited.
+- **Open questions:** all resolved by D1–D10.

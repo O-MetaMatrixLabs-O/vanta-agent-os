@@ -5,8 +5,8 @@
 ## Current phase
 
 - **Phase 1 (Minimum Viable Agent): merged into `main`** by the owner (PR #1, 2026-10-07).
-- **Phase 2 (Task Engine): proposal only.** ADR-014 ([docs/adr/ADR-014-task-engine.md](./docs/adr/ADR-014-task-engine.md)) is *Proposed — awaiting owner approval*, on branch `phase-2-task-engine-proposal`. **Nothing implemented**; production code and behavior unchanged.
-- **Open question: roadmap numbering.** ROADMAP.md lists Phase 2 = Tool System and Phase 3 = Task Engine, while the owner calls this Phase 2. Most of the original Phase 2 Tool System criteria were met in Phase 1: risk enforcement, permission tests, fail-closed orchestrator, and mock-MCP integration tests. Dry-run for write tools was verified only with a test fixture. The remaining Tool System items exist only as PROPOSED ideas (IDEA-004 to IDEA-007). Options: swap the phases, mark the old Phase 2 as met and retitle it, or call this Phase 3. **Owner decides; the roadmap is not edited.**
+- **Phase 2 (Task Engine): ADR-014 Accepted 2026-10-07** with owner decisions D1–D10. Implementation is on branch `phase-2-task-engine` (PR to `main`, awaiting owner review; it supersedes PR #2).
+- **Roadmap renumbered (D1):** old 1 + old 2 (Tool System) → Phase 1 (complete); old 3 (Task Engine) → Phase 2; the number 3 is retired; 4–10 are unchanged.
 
 Phase 0 is complete. ADR-003 is accepted. ADR-012 was revised and approved on 2026-10-07 and includes a pipeline-ordering addendum.
 
@@ -54,13 +54,13 @@ VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "What time is it in Tokyo? Use the get_t
 
 ## Blockers
 
-- Phase 2 implementation is blocked on owner approval of ADR-014 and its open questions, including roadmap numbering.
+- Phase 2 has no approval mechanism (D2): at autonomy 0 every tool step stops in AWAITING_APPROVAL. BLOCKED tasks have no exits (D5; IDEA-009). Task retention is unmanaged (D7; IDEA-012).
 
 ## Next actions
 
 1. Owner reviews ADR-014 and answers its open questions (numbering, approval path, model steps, defaults, cancel semantics, idempotency, storage, interface additions).
 2. Owner runs Phase 1 against real Ollama on the Pi 5, if not done yet.
-3. Only after explicit approval: implement Phase 2 per the REQUIRED list in ADR-014.
+3. Owner reviews and merges the Phase 2 PR. Phase 3 is retired; nothing beyond Phase 2 starts without approval.
 
 ## Notes
 

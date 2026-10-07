@@ -1,0 +1,7 @@
+{
+  "name": "model-to-tool",
+  "steps": [
+    { "kind": "model", "id": "pick", "prompt": "Reply with exactly one IANA timezone name for Tokyo and nothing else." },
+    { "kind": "tool", "id": "time", "tool": "get_time", "args": { "timezone": { "$fromStep": "pick" } } }
+  ]
+}

@@ -8,6 +8,12 @@ once releases begin.
 
 ## [Unreleased]
 
+### Changed — ADR-014 accepted (docs, 2026-10-07)
+
+- ADR-014 Accepted, with owner decisions D1–D10 recorded. The roadmap is renumbered: Tool System is folded into Phase 1, the Task Engine is Phase 2, and the number 3 is retired.
+- IDEA-008 and IDEA-009 reworded: autonomy changes are not approvals, and BLOCKED has no exits in Phase 2. The suggested phases of ideas that pointed at the old 2/3 are now "unassigned".
+- Example task files added in `examples/tasks/`.
+
 ### Added — Phase 2 planning (docs only, 2026-10-07)
 
 - ADR-014 (Proposed): smallest viable Task Engine for bounded multi-step tasks. Covers the state machine, JSONL and atomic-snapshot persistence, execution through the ToolOrchestrator only, retry classes and budgets, AbortSignal cancellation, checkpoints and crash recovery, autonomy (ADR-012 unchanged), scope lists, and a test matrix. No code changes.

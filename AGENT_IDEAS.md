@@ -64,10 +64,10 @@ Each idea must include:
 - **Architecture impact:** Observability export, Tool Orchestrator dry-run payloads, Gateway/UI.
 - **Security implications:** Must not leak secrets in simulated args; redaction required.
 - **Resource implications:** Modest; store recent dry-run traces in session memory.
-- **Dependencies:** Phase 2 tool system; partial Phase 5 session memory.
+- **Dependencies:** Phase 1 tool system foundation (formerly "Phase 2"); partial Phase 5 session memory.
 - **Potential risks:** Users confuse simulation with execution; UI scope creep.
 - **Estimated complexity:** M
-- **Suggested implementation phase:** 2–4 (after tools exist)
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "2" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -109,7 +109,7 @@ Each idea must include:
 - **Dependencies:** Phase 1 merged; v2 requires Node ≥20 (already the baseline).
 - **Potential risks:** API churn, and behavior differences for older servers.
 - **Estimated complexity:** S–M
-- **Suggested implementation phase:** 2
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "2" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -127,10 +127,10 @@ Each idea must include:
 - **Architecture impact:** Permission Engine decision flow, Orchestrator, CLI/Gateway, Observability.
 - **Security implications:** Approvals must be bound to the exact call (tool + args hash). No blanket approvals; approvals time out.
 - **Resource implications:** Negligible.
-- **Dependencies:** Phase 2 tool system; IDEA-002 (dry-run UI) is complementary.
+- **Dependencies:** Phase 1 tool system foundation (formerly "Phase 2"); IDEA-002 (dry-run UI) is complementary.
 - **Potential risks:** Approval fatigue, and users approving without reading.
 - **Estimated complexity:** M
-- **Suggested implementation phase:** 2
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "2" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -148,10 +148,10 @@ Each idea must include:
 - **Architecture impact:** Config schema, CLI composition root, MCP gateway.
 - **Security implications:** The config can spawn arbitrary processes, so treat it as trusted local input. Never put secrets inline; reference env names instead. Unclassified tools stay LEVEL 4.
 - **Resource implications:** Each stdio server is a process; this matters on a Pi.
-- **Dependencies:** Phase 2.
+- **Dependencies:** Phase 1 tool system foundation (formerly "Phase 2").
 - **Potential risks:** Misclassified risk levels; tool name collisions across servers (the registry currently rejects duplicates).
 - **Estimated complexity:** M
-- **Suggested implementation phase:** 2
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "2" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -169,10 +169,10 @@ Each idea must include:
 - **Architecture impact:** Orchestrator normalization, runtime message assembly, Observability.
 - **Security implications:** Defense-in-depth only. The Permission Engine remains the real boundary.
 - **Resource implications:** Reduces token usage on constrained hardware.
-- **Dependencies:** Phase 2.
+- **Dependencies:** Phase 1 tool system foundation (formerly "Phase 2").
 - **Potential risks:** Truncation hiding needed data; false positives.
 - **Estimated complexity:** S–M
-- **Suggested implementation phase:** 2
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "2" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -184,7 +184,7 @@ Each idea must include:
 - **Date:** 2026-10-07
 - **Title:** Task-level approval resume (bound approvals)
 - **Category:** safety / tasks
-- **Problem:** Under ADR-014, the only way past AWAITING_APPROVAL is to raise autonomy for the whole process and resume.
+- **Problem:** Under ADR-014 (D2), Phase 2 has **no** approval mechanism. At autonomy 0, a tool step leaves the task in AWAITING_APPROVAL, and `task resume` only re-checks the current policy. Raising global autonomy is a deliberate configuration or testing change, **not** an approval, and must not be used or described as one. So there is no sanctioned way to approve one specific step.
 - **Proposed capability:** An owner command approves exactly one pending step: approval is bound to taskId, stepId, toolName, and an args hash, and is single-use with an expiry. On resume, the Permission Engine honors the approval token for that call only.
 - **Why useful:** Lets a specific read-only or write step run without globally elevating autonomy.
 - **Architecture impact:** Permission Engine input gains an optional approval token. Task store records approvals. CLI/Gateway command added.
@@ -193,7 +193,7 @@ Each idea must include:
 - **Dependencies:** ADR-014 implemented; relates to IDEA-005 (interactive approval).
 - **Potential risks:** Approval fatigue; approval scope creep (blanket approvals).
 - **Estimated complexity:** M
-- **Suggested implementation phase:** 3 (after Task Engine)
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -205,7 +205,7 @@ Each idea must include:
 - **Date:** 2026-10-07
 - **Title:** Owner resolution of OUTCOME_UNKNOWN steps
 - **Category:** tasks / recovery
-- **Problem:** BLOCKED tasks (an unknown outcome on a non-idempotent step) can only be failed or cancelled in the minimal Task Engine.
+- **Problem:** Under ADR-014 (D5), a task becomes BLOCKED with `outcomeUnknown: true` when a step on a non-explicitly-idempotent tool is interrupted (cancel, timeout, crash, failure) and its outcome cannot be established. In Phase 2, BLOCKED has **no exits**: it cannot be resumed, cancelled, or failed. Human resolution is required but has no mechanism.
 - **Proposed capability:** An owner command chooses `assume_done` (with a manually supplied result), `rerun` (an explicit new attempt), or `fail`. It allows BLOCKED → EXECUTING only through that command.
 - **Why useful:** Recovers long tasks after crashes without redoing completed work.
 - **Architecture impact:** Task state machine (one new allowed transition, owner-only), events, CLI.
@@ -214,7 +214,7 @@ Each idea must include:
 - **Dependencies:** ADR-014 implemented.
 - **Potential risks:** Wrong manual choice causing duplicate actions.
 - **Estimated complexity:** S–M
-- **Suggested implementation phase:** 3
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -235,7 +235,7 @@ Each idea must include:
 - **Dependencies:** ADR-014 implemented.
 - **Potential risks:** Race conditions between marker and engine.
 - **Estimated complexity:** S–M
-- **Suggested implementation phase:** 3
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -256,7 +256,7 @@ Each idea must include:
 - **Dependencies:** ADR-014 implemented; IDEA-007.
 - **Potential risks:** Injection; confusing failures when referenced output shapes change.
 - **Estimated complexity:** M
-- **Suggested implementation phase:** 3–4
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
 
@@ -277,6 +277,6 @@ Each idea must include:
 - **Dependencies:** ADR-014 implemented.
 - **Potential risks:** Losing audit history; bugs in compaction.
 - **Estimated complexity:** S
-- **Suggested implementation phase:** 3+
+- **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**

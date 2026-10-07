@@ -35,4 +35,11 @@ Vanta Agent OS separates **capability** from **authorization**:
 
 ## Scope
 
-At the default autonomy 0, Phase 1 executes **no** tools. With explicit elevation (`VANTA_AUTONOMY_LEVEL=1`), it executes exactly one kind of tool: the in-repo, read-only `get_time` MCP server, spawned over stdio with the SDK's minimal environment. It has no network tools and no autonomous loop, and each turn is limited to 2 model calls and 3 tool calls. Tool results reach the model as data, and the system prompt tells the model not to follow instructions inside them. That is a mitigation, not a guarantee (see IDEA-007). Security controls deepen in Phases 2–4.
+At the default autonomy 0, Phase 1 executes **no** tools. With explicit elevation (`VANTA_AUTONOMY_LEVEL=1`), it executes exactly one kind of tool: the in-repo, read-only `get_time` MCP server, spawned over stdio with the SDK's minimal environment. It has no network tools and no autonomous loop, and each turn is limited to 2 model calls and 3 tool calls. Tool results reach the model as data, and the system prompt tells the model not to follow instructions inside them. That is a mitigation, not a guarantee (see IDEA-007). Security controls deepen in later phases.
+
+**Phase 2 Task Engine (ADR-014):**
+- Tool steps go only through the ToolOrchestrator, so the permission → validation → execution order is unchanged. Permission is re-evaluated on every attempt, every resume, and after recovery.
+- There is no approval mechanism. Raising `VANTA_AUTONOMY_LEVEL` is a deliberate configuration change for the whole process, not per-step approval.
+- Steps are never auto-retried or re-executed unless explicitly declared idempotent. Idempotency is never inferred from risk. An interrupted non-idempotent step makes the task BLOCKED with `outcomeUnknown: true`.
+- Limits (attempts, tool calls, wall clock) are clamped to hard bounds and snapshotted per task.
+- Task data under `VANTA_DATA_DIR/tasks` holds tool outputs in plaintext. Treat the directory as sensitive local data; retention and cleanup are deferred (IDEA-012).

@@ -6,7 +6,7 @@
 - [x] TypeScript interface skeleton + smoke tests
 - [x] Owner confirmed ADR-003 (TypeScript + Node 20+ + Vitest), 2026-10-06
 
-## Phase 1 — Minimum Viable Agent (implemented; awaiting owner review)
+## Phase 1 — Minimum Viable Agent + Tool System foundation (complete; merged PR #1)
 
 - [x] `OllamaProvider` implementing `ModelProvider` (`/api/chat`, injected fetch, `ModelError` normalization)
 - [x] Thin CLI (`npm run vanta -- "prompt"`) for a single text response
@@ -22,12 +22,13 @@
 - [x] Owner review + merge of PR #1 (2026-10-07)
 - [ ] Owner run against real Ollama on Raspberry Pi 5 (`npm run test:live` optional)
 
-## Phase 2 (Task Engine) — proposal awaiting owner approval
+## Phase 2 (Task Engine) — ADR-014 accepted 2026-10-07
 
-- [x] Draft ADR-014 (planning only): docs/adr/ADR-014-task-engine.md
-- [ ] Owner answers the ADR-014 open questions (incl. roadmap numbering vs ROADMAP "Phase 2 = Tool System")
-- [ ] Owner approves ADR-014. **Do not implement before this.**
-- [ ] (After approval) implement the REQUIRED list from ADR-014 §8
+- [x] Owner decisions D1–D10 recorded (ADR-014, DECISIONS, ROADMAP)
+- [ ] Task store + state machine + engine + CLI (`task run | status | resume`)
+- [ ] Expanded test matrix T1–T29 + limit tests
+- [ ] PR to `main` (supersedes PR #2); owner merges
+- [ ] Owner run on the Pi 5 against real Ollama
 
 ## Parking lot
 

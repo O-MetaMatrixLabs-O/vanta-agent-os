@@ -92,7 +92,12 @@ Interrupt / terminal:
 
 `FAILED` | `BLOCKED` | `PAUSED` | `CANCELLED` | `RETRYING`
 
-Transitions are enforced in Phase 3. Phase 0 defines the enum and `Task` / `TaskBudget` shapes.
+Transitions are enforced by the Phase 2 Task Engine (ADR-014, `src/tasks/`). Phase 2 uses CREATED, EXECUTING, PAUSED, AWAITING_APPROVAL, BLOCKED, COMPLETED, FAILED, and CANCELLED. PLANNING, OBSERVING, EVALUATING, and RETRYING stay reserved for later phases.
+
+- **BLOCKED** = a step's outcome is unknown on a tool that is not explicitly idempotent. It has no exits in Phase 2 (human resolution is IDEA-009).
+- **CANCELLED** = a clean stop with no unresolved outcome.
+- **AWAITING_APPROVAL** = the pending step is not permitted by the current policy. `resume` re-evaluates it and does nothing if the step is still not permitted. Changing autonomy is configuration or testing, not approval.
+- Tasks are fixed lists of steps from a JSON file. A model step is one call with tools disabled and never alters the step list.
 
 ### Autonomous loop (with budgets)
 
