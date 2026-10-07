@@ -27,6 +27,12 @@ export interface ToolDefinition {
   mcpToolName?: string;
   /** When true, tool is eligible for dry-run simulation. */
   supportsDryRun?: boolean;
+  /**
+   * Explicit declaration that re-running this tool with the same arguments is
+   * safe (ADR-014 D6). Default false. NEVER inferred from risk level. Only
+   * explicitly idempotent tools may be retried or re-run after interruption.
+   */
+  idempotent?: boolean;
   /** Informational server annotations (e.g. readOnlyHint). NOT trusted for authorization. */
   annotations?: Record<string, JsonValue>;
 }

@@ -43,6 +43,8 @@ export interface McpServerConfig {
   toolRisk?: Record<string, RiskLevel>;
   /** Risk for unclassified tools. Default: LEVEL 4. */
   defaultRisk?: RiskLevel;
+  /** Local, explicit idempotency declaration per tool name (ADR-014 D6). Unlisted → false. */
+  toolIdempotent?: Record<string, boolean>;
 }
 
 /** Back-compat alias from Phase 0. */
@@ -121,6 +123,7 @@ export class SdkMcpGateway implements McpGateway, ToolExecutor {
           parameters: t.inputSchema as JsonValue,
           riskLevel: config.toolRisk?.[t.name] ?? defaultRisk,
           riskClassified: config.toolRisk?.[t.name] !== undefined,
+          idempotent: config.toolIdempotent?.[t.name] === true,
           source: "mcp",
           mcpServerId: serverId,
           mcpToolName: t.name,

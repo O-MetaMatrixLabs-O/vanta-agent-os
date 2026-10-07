@@ -75,8 +75,28 @@ export {
   type LogLevel,
 } from "./observability/logger.js";
 
-export { loadConfigFromEnv, MAX_TOOL_CALLS_HARD_CAP, type VantaConfig } from "./config/schema.js";
+export {
+  loadConfigFromEnv,
+  loadTaskLimits,
+  MAX_TOOL_CALLS_HARD_CAP,
+  TASK_LIMIT_SPECS,
+  type TaskLimits,
+  type VantaConfig,
+} from "./config/schema.js";
+
+export { TaskEngine, TaskEngineError, type TaskEngineOptions, type ModelStepRunner } from "./tasks/engine.js";
+export { FileTaskStore, TaskLockedError, TaskStoreError } from "./tasks/store.js";
+export { FakeClock, systemClock, type Clock } from "./tasks/clock.js";
+export {
+  parseTaskDefinition,
+  TaskDefinitionError,
+  TRANSITIONS,
+  canTransition,
+  type TaskDefinition,
+  type TaskRecord,
+  type StepSpec,
+} from "./tasks/types.js";
 
 export function getPhaseInfo(): { phase: number; name: string; status: string } {
-  return { phase: 1, name: "Minimum Viable Agent", status: "vertical-slice" };
+  return { phase: 2, name: "Task Engine", status: "bounded-sequential" };
 }

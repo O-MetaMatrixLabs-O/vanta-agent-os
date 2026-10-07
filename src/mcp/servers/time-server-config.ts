@@ -24,5 +24,7 @@ export function timeServerStdioConfig(): McpServerConfig {
     },
     // Local classification — the server's readOnlyHint is NOT trusted for this.
     toolRisk: { [GET_TIME_TOOL]: 0 },
+    // Explicit (never inferred from risk): reading the clock has no side effects.
+    toolIdempotent: { [GET_TIME_TOOL]: true },
   };
 }

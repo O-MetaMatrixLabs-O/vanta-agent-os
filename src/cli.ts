@@ -5,11 +5,13 @@
  *   npm run vanta -- "What time is it in Tokyo?"          # autonomy 0: get_time → APPROVAL_REQUIRED
  *   VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "What time is it in Tokyo?"   # explicit elevation: get_time runs
  *   npm run vanta -- --no-tools "Say hello"
+ *   npm run vanta -- task run examples/tasks/time-pair.json   # Phase 2 Task Engine (see cli-task.ts)
  *
  * This is the ONLY place that picks concrete implementations (Ollama, the
  * in-repo MCP server). Answer goes to stdout; structured logs go to stderr.
  */
 
+import { taskMain } from "./cli-task.js";
 import { loadConfigFromEnv } from "./config/schema.js";
 import { VantaRuntime } from "./core/runtime.js";
 import { SdkMcpGateway } from "./mcp/client.js";
@@ -20,6 +22,8 @@ import { createLogger } from "./observability/logger.js";
 import { DefaultToolOrchestrator } from "./tools/orchestrator.js";
 import { PolicyPermissionEngine } from "./tools/permissions.js";
 import { InMemoryToolRegistry } from "./tools/registry.js";
+import { TaskEngine } from "./tasks/engine.js";
+import { FileTaskStore } from "./tasks/store.js";
 
 interface CliArgs {
   prompt: string;
@@ -48,7 +52,9 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 async function main(): Promise<number> {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === "task") return runTaskCli(argv.slice(1));
+  const args = parseArgs(argv);
   if (!args.prompt) {
     process.stderr.write('error: missing prompt. Usage: npm run vanta -- "your prompt"\n');
     return 64;
@@ -115,6 +121,51 @@ async function main(): Promise<number> {
       process.stderr.write(`[vanta] model error (${err.code}): ${err.message}\n`);
       return 2;
     }
+    process.stderr.write(`[vanta] error: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  } finally {
+    await gateway.close();
+  }
+}
+
+async function runTaskCli(argv: string[]): Promise<number> {
+  const config = loadConfigFromEnv();
+  const logger = createLogger({ level: config.logLevel });
+  const registry = new InMemoryToolRegistry();
+  const gateway = new SdkMcpGateway(logger);
+  const permissions = new PolicyPermissionEngine({
+    autonomyLevel: config.autonomyLevel,
+    allowlist: config.toolAllowlist,
+    denylist: config.toolDenylist,
+  });
+  const orchestrator = new DefaultToolOrchestrator({
+    registry,
+    permissions,
+    executors: { mcp: gateway },
+    logger,
+    timeoutMs: config.toolTimeoutMs,
+    dryRun: config.dryRun,
+  });
+  const model = new OllamaProvider({ baseUrl: config.modelEndpoint, model: config.modelName, timeoutMs: config.modelTimeoutMs });
+  const runtime = new VantaRuntime({ model, registry, orchestrator, logger, maxToolCallsPerTurn: config.maxToolCallsPerTurn });
+  const build = async () => {
+    if (argv[0] !== "status") {
+      const serverConfig = timeServerStdioConfig();
+      await gateway.connect(serverConfig);
+      await gateway.registerTools(serverConfig.id, registry);
+    }
+    return new TaskEngine({
+      store: new FileTaskStore(config.dataDir),
+      tools: orchestrator,
+      toolMetadata: registry,
+      model: runtime,
+      limits: config.taskLimits,
+      logger,
+    });
+  };
+  try {
+    return await taskMain(argv, build, config.autonomyLevel);
+  } catch (err) {
     process.stderr.write(`[vanta] error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   } finally {
