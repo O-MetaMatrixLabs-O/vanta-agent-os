@@ -68,7 +68,7 @@ Registry catalogs tools; it does not execute them.
 
 ### Permission Engine
 
-Owns authorization. Inputs: tool name, locally assigned risk, configured autonomy level, allow/deny lists, dry-run. Outputs: `allow` | `deny` | `require_approval`, each with a rule id and reason. **The model never self-authorizes.** The engine imports only core primitive types. It has no knowledge of models, providers, MCP, or executors. See ADR-005 and ADR-012.
+Owns authorization. Inputs: tool name, whether it is registered, locally assigned risk and whether it was classified, configured autonomy level, allow/deny lists, dry-run. Outputs: `allow` | `deny` | `require_approval`, each with a rule id and reason. **The model never self-authorizes.** The engine imports only core primitive types. It has no knowledge of models, providers, MCP, or executors. See ADR-005 and ADR-012.
 
 ### Tool Orchestrator
 
@@ -123,19 +123,19 @@ Actions classified as **read** / **write** / **destructive** / **external**, ali
 
 ### Dry-run
 
-Global flag (`VANTA_DRY_RUN`, default `true`). Dry-run **does not bypass** the Permission Engine. When the policy allows a tool with risk > 0, the Orchestrator returns a `dry_run_simulated` result and performs no side effects. LEVEL 0 read-only tools still execute (ADR-012).
+Global flag (`VANTA_DRY_RUN`, default `true`). Dry-run **does not bypass** the Permission Engine. When the policy allows a tool with risk > 0, the Orchestrator returns a `dry_run_simulated` result and performs no side effects. Allowed LEVEL 0 read-only tools still execute (ADR-012).
 
 ### HITL autonomy LEVEL 0–4
 
-A tool is auto-allowed when **risk ≤ autonomy level** (and the allow/deny lists permit it). Anything above the ceiling is `require_approval`. Phase 1 has no approval channel, so such calls are not executed (ADR-012, superseding the Phase 0 table).
+Autonomy level and tool risk level are **separate concepts** (ADR-012, revised 2026-10-07). Being risk LEVEL 0 never authorizes a tool on its own.
 
-| Level | Auto-allowed risk |
-|-------|-------------------|
-| 0 | LEVEL 0 read-only only (default) |
-| 1 | ≤ 1 (adds local non-destructive writes) |
-| 2 | ≤ 2 (adds destructive local) |
-| 3 | ≤ 3 (adds external network) |
-| 4 | Everything — not recommended for production |
+| Autonomy | Behavior |
+|----------|----------|
+| 0 (default) | **Manual confirmation required for every tool call, regardless of risk.** Phase 1 has no approval channel, so the call returns `approval_required` (AWAITING_APPROVAL) and is not executed. |
+| N = 1–4 | Classified tools with risk ≤ N are allowed. Risk > N is **denied**. |
+| any | Unknown or unclassified tools are **denied**. Denylist/allowlist always apply. |
+
+Configured via `VANTA_AUTONOMY_LEVEL`. To run the risk-0 `get_time` demo, you must elevate explicitly (`VANTA_AUTONOMY_LEVEL=1`).
 
 Configured via `VANTA_AUTONOMY_LEVEL`.
 
@@ -162,6 +162,6 @@ src/cli.ts  (composition root: the ONLY place concrete classes are chosen)
   └─ core/runtime.ts (VantaRuntime) ──uses──▶ ModelProvider + ToolRegistry + ToolOrchestrator interfaces
 ```
 
-Turn flow (ADR-011): user → runtime → model (tools advertised) → ≤3 proposed calls, each going **lookup → validate → permission → execute (timeout) → normalize** → model again **without tools** → answer. Unknown tools, invalid arguments, denials, approval-required, tool errors, MCP `isError`, and timeouts all come back as structured `ToolInvocationResult`s. The runtime feeds them back to the model; nothing crashes the turn.
+Turn flow (ADR-011): user → runtime → model (tools advertised) → ≤3 proposed calls, each going **lookup → permission → validate → execute (timeout) → normalize** → model again **without tools** → answer. Unknown tools (denied by the engine), invalid arguments, denials, approval-required, tool errors, MCP `isError`, and timeouts all come back as structured `ToolInvocationResult`s. The runtime feeds them back to the model; nothing crashes the turn.
 
 Divergences from the conceptual diagram in Phase 1: there is no Gateway layer yet (the CLI talks to the runtime directly), no Model Router (the runtime takes one `ModelProvider`), and no Task Manager (`AgentCore` remains a Phase 3 stub). These are intentional scope limits, not design changes.

@@ -24,8 +24,12 @@ once releases begin.
 
 ### Changed
 
+- **ADR-012 revised 2026-10-07 per owner:** risk and autonomy are separate. Autonomy 0 requires manual confirmation for every tool call, so even risk-0 tools return `approval_required` (AWAITING_APPROVAL) and are not executed. Autonomy N ≥ 1 allows classified tools with risk ≤ N and denies risk > N. Unknown and unclassified tools are denied at every level. The first (2026-10-06) version, which let autonomy 0 run risk-0 tools, was rejected.
+- Orchestrator pipeline is now permission → validate → execute. Unknown tool names go through the Permission Engine (`denied` / `unknown_tool`); the separate `unknown_tool` result status was removed.
+- `ToolDefinition.riskClassified` added. MCP tools without local classification are marked unclassified.
+- CLI prints an explicit APPROVAL REQUIRED notice with the elevation hint.
+- Tests: owner policy suite (`tests/permission-policy.test.ts`, P1–P5). Execution tests elevate explicitly (autonomy 1).
 - ADR-003 accepted (TypeScript + Node 20+ + Vitest).
-- Autonomy semantics clarified: level N auto-allows risk ≤ N, so level 0 auto-allows read-only tools (ADR-012, supersedes the Phase 0 HITL table).
 - Dry-run no longer auto-allows in the Permission Engine. It simulates allowed tools with risk > 0.
 - Vitest 2 → 4.1.11 (Node 20 compatible; clears audit findings). Runtime dependencies are pinned exactly.
 

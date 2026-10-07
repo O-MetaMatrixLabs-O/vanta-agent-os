@@ -63,16 +63,20 @@ ollama pull llama3.2           # 3B, supports tools (default VANTA_MODEL_NAME)
 # Plain model response (A)
 npm run vanta -- --no-tools "Say hello in one sentence."
 
-# One read-only MCP tool round (B)
+# Default autonomy 0: the model's get_time request is NOT executed.
+# Result: APPROVAL REQUIRED notice on stderr; the model is told approval is pending.
 npm run vanta -- "What time is it in Tokyo? Use the get_time tool."
 
+# One read-only MCP tool round (B): requires EXPLICIT elevation (risk 0 <= autonomy 1)
+VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "What time is it in Tokyo? Use the get_time tool."
+
 # Options / env
-VANTA_MODEL_ENDPOINT=http://pi5.local:11434 VANTA_MODEL_NAME=qwen2.5:3b npm run vanta -- "time in UTC?"
+VANTA_AUTONOMY_LEVEL=1 VANTA_MODEL_ENDPOINT=http://pi5.local:11434 VANTA_MODEL_NAME=qwen2.5:3b npm run vanta -- "time in UTC?"
 npm run vanta -- --model qwen2.5:3b --endpoint http://127.0.0.1:11434 "..."
 VANTA_LOG_LEVEL=warn npm run vanta -- "..."    # quieter stderr logs
 ```
 
-The answer goes to stdout and structured JSON logs go to stderr. For a compiled run, use `npm run build && node dist/cli.js "prompt"`.
+Autonomy and risk are separate (ADR-012). At the default level 0, every tool call needs manual confirmation, and Phase 1 has no way to give it (IDEA-005). The answer goes to stdout and structured JSON logs go to stderr. For a compiled run, use `npm run build && node dist/cli.js "prompt"`.
 
 Model note: tool-calling quality varies a lot among small local models. `llama3.2` (3B) and `qwen2.5:3b` both support Ollama tool calling and fit comfortably in a Pi 5's 8 GB. Expect several seconds or more per response on the CPU. These are recommendations, not benchmarked results.
 

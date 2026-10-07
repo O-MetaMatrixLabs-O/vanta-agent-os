@@ -104,8 +104,8 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 
 - **Date:** 2026-10-06
 - **Status:** Accepted (Phase 1 implementation decision; owner reviews via PR)
-- **Decision:** Validate model-proposed tool arguments against the tool's JSON Schema (the MCP `inputSchema`) using **ajv 8.20.0** plus **ajv-formats 3.0.1** (draft-07 by default, 2020-12 when the schema declares it). Validation happens in the orchestrator **before** the permission check and execution.
-- **Rationale:** ajv is the de facto JSON Schema validator and is already a transitive dependency of the MCP SDK. Validating first means malformed calls never reach a tool.
+- **Decision:** Validate model-proposed tool arguments against the tool's JSON Schema (the MCP `inputSchema`) using **ajv 8.20.0** plus **ajv-formats 3.0.1** (draft-07 by default, 2020-12 when the schema declares it). Validation happens in the orchestrator **after** the permission check and **before** execution. (The original version put validation first; ADR-012 rev. 2026-10-07 moved it after the permission check.)
+- **Rationale:** ajv is the de facto JSON Schema validator and is already a transitive dependency of the MCP SDK. Validating before execution means malformed calls never reach a tool.
 - **Consequences:** Non-object arguments and schema violations return `status: "invalid_arguments"` with readable `validationErrors`. Those errors go back to the model instead of crashing the runtime. A schema that fails to compile also fails closed.
 
 ---
@@ -122,11 +122,29 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 
 ## ADR-012: Permission default policy and autonomy semantics
 
-- **Date:** 2026-10-06
-- **Status:** Accepted (Phase 1 implementation decision; owner reviews via PR)
-- **Decision:** `PolicyPermissionEngine` evaluates deterministically, in this order: **denylist → deny; allowlist (if set) and tool not listed → deny; invalid risk → deny; risk ≤ autonomy → allow; otherwise → require_approval**. Autonomy level N auto-allows tools with risk ≤ N, so the default `VANTA_AUTONOMY_LEVEL=0` auto-allows only LEVEL 0 read-only tools. Phase 1 has no approval channel, so `require_approval` means **not executed**, and the reason is returned to the model. Risk levels are assigned **locally**; MCP tools with no local classification default to **LEVEL 4**. Dry-run never bypasses policy: it simulates allowed tools with risk > 0 and still executes LEVEL 0 tools.
-- **Rationale:** Implements ADR-005 with a policy that is simple and auditable. The engine imports only `core/types` (enforced by test) and never sees model output beyond tool name and risk.
-- **Consequences:** **Supersedes the Phase 0 HITL table**, in which LEVEL 0 meant "confirm every call"; ARCHITECTURE.md and SECURITY.md are updated to match. An interactive approval channel is proposed as IDEA-005.
+- **Date:** 2026-10-06 (original); **revised 2026-10-07** per owner (Matthew Marinelli)
+- **Status:** Accepted (revised). The original 2026-10-06 version was **rejected by the owner** and is superseded; see the history note below.
+- **Decision:** **Risk level** (what a tool can do: LEVEL 0 = read-only / non-destructive … LEVEL 4 = high-impact) and **autonomy level** (how much may run without a human) are **separate concepts**. A risk-0 tool is never authorized just because it is risk 0. A model request never authorizes anything. `PolicyPermissionEngine` is the authoritative boundary and evaluates deterministically, first match wins:
+
+  | # | Condition | Decision | Rule id |
+  |---|-----------|----------|---------|
+  | 1 | Tool name not in registry | **DENY** | `unknown_tool` |
+  | 2 | Tool on `VANTA_TOOL_DENYLIST` | **DENY** | `denylist` |
+  | 3 | `VANTA_TOOL_ALLOWLIST` set and tool not on it | **DENY** | `not_in_allowlist` |
+  | 4 | No local risk classification (or invalid risk) | **DENY**, at every autonomy level incl. 4 | `unclassified_tool` |
+  | 5 | Autonomy 0 | **REQUIRE_APPROVAL**, for every tool regardless of risk | `manual_confirmation_required` |
+  | 6 | Autonomy N ≥ 1 and risk ≤ N | **ALLOW** | `risk_within_autonomy` |
+  | 7 | Autonomy N ≥ 1 and risk > N | **DENY** | `risk_exceeds_autonomy` |
+
+  - Phase 1 has **no interactive approval mechanism** (proposed as IDEA-005). A `require_approval` decision therefore returns tool status `approval_required`, with task-state equivalent `AWAITING_APPROVAL`. The tool is **not executed**, the structured result is fed back to the model, and the CLI prints an explicit notice. The turn does not crash.
+  - Risk > N is **DENIED** rather than approval-required. The owner's test list calls for "denied", and Phase 1 has no approval path at any level, so "denied" is the honest description. When an approval channel exists, this rule may become approval-required through a new ADR.
+  - Unclassified tools are denied by an **explicit rule**, not by relying on the LEVEL 4 placeholder. MCP tools without a local `toolRisk` entry are registered with `riskClassified: false` (placeholder risk 4). Native tools registered in code count as classified, because their risk is set explicitly at registration.
+  - The default stays **`VANTA_AUTONOMY_LEVEL=0`**. Running `get_time` requires explicit elevation (e.g. `VANTA_AUTONOMY_LEVEL=1`), which is allowed because risk 0 ≤ 1.
+  - **Pipeline order:** the orchestrator runs **permission → argument validation → execute**. Authorization is decided before anything touches the tool, unknown names are judged by the engine, and schema feedback is only given for calls that are actually authorized. This changes the ordering stated in ADR-010.
+  - Dry-run never bypasses policy.
+- **Rationale:** Implements ADR-005 the way the owner specified. At the secure default, nothing runs without a human.
+- **Consequences:** Tests that need a tool to execute set autonomy 1 explicitly in the test, with a comment. Production defaults are unchanged. `tests/permission-policy.test.ts` (P1–P5) and `tests/permissions.test.ts` pin this behavior.
+- **History (superseded 2026-10-06 version):** "autonomy N auto-allows risk ≤ N; autonomy 0 auto-allows risk-0 tools; risk > N → require_approval; validation before permission." The owner rejected it on 2026-10-07 because it conflated risk with autonomy and let risk-0 tools run autonomously at the default level.
 
 ---
 

@@ -55,7 +55,8 @@ Apache-2.0 is the current license (ADR-002). If an alternative is preferred late
 - `src/core/runtime.ts` depends on the `ModelProvider`, `ToolRegistry`, and `ToolOrchestrator` interfaces only.
 - `src/tools/permissions.ts` imports only `core/types` (and optionally `core/task`).
 - `tests/architecture.test.ts` enforces these rules. Keep it green.
-- New MCP servers need a local risk classification. Unclassified tools default to LEVEL 4.
+- New MCP servers need a local risk classification per tool. Unclassified tools are always denied (ADR-012).
+- Autonomy defaults to 0, where every tool call needs approval. Tests that need execution must elevate explicitly inside the test.
 - Each user turn is bounded: ≤2 model calls, ≤3 tool calls (ADR-011). Do not add loops before Phase 4.
 
 ## Scripts

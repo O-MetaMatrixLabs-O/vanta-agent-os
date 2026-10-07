@@ -121,7 +121,7 @@ Each idea must include:
 - **Date:** 2026-10-06
 - **Title:** Interactive human approval channel for `require_approval`
 - **Category:** safety / UX
-- **Problem:** In Phase 1, tools above the autonomy level are never executed, because nothing can grant approval.
+- **Problem:** In Phase 1, nothing can grant approval. At the default autonomy 0 (manual confirmation for every call, ADR-012 rev. 2026-10-07), no tool ever executes; users must raise `VANTA_AUTONOMY_LEVEL` globally instead.
 - **Proposed capability:** A CLI prompt (later a Gateway/UI event) that shows the tool, redacted arguments, risk, and reason, and asks for allow-once or deny. The decision is recorded in logs.
 - **Why useful:** Enables safe use of LEVEL 1+ tools without raising global autonomy.
 - **Architecture impact:** Permission Engine decision flow, Orchestrator, CLI/Gateway, Observability.
