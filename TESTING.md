@@ -105,6 +105,22 @@ All task tests are hermetic: temp data dir, `FakeClock`, scripted model, fake na
 
 Mutation checks (2026-10-07): 13 injected violations (a PE or orchestrator constructed outside setup, a rogue `PermissionEngine` implementation, an unfrozen snapshot, no seal, no defensive copy, the factory evaluating, the PE referencing idempotency, autonomy displayed from config, an import cycle, an exposed autonomy setter, a PE rule change, the CLI using `createSecurityCore`) were each caught, then reverted.
 
+### Stage 1 Scoped Approvals data model tests (ADR-017)
+
+| Item | Test |
+|---|---|
+| `vanta-jcs-v1` canonicalization: ordering, duplicates, `__proto__`, strings, no normalization, surrogates, arrays, numbers (RFC 8785 Appendix B, profile-filtered fixture), -0, non-finite, 2^53 / 2^60 / 1e21, missing vs null, non-JSON types, cycles, limits, determinism | `security/canonicalization.test.ts` › *C-1…C-19* |
+| Seeded deterministic property tests (in-repo mulberry32; no fast-check) and differential vs pinned `canonicalize@5.1.0`; 2^60 guard; typed errors | *C-20…C-23* |
+| Domain prefixes, tag separation, frozen schema / policy / binding vectors, protocol/version sensitivity | `security/hashing.test.ts` › *H-1…H-7* |
+| Policy projection: every relevant field matters, unrelated changes (incl. dry-run) don't, max-risk clamp, native classification default, never calls `evaluate` | `security/policy-fingerprint.test.ts` › *P-1…P-5* |
+| Envelope binding: every bound field (taskId, stepId, attempt, tool identity, schema, args, risk, idempotency, policy, provenance, nonce, protocol, version) changes the hash; builder rejections; unrepresentable args not approvable; deep freeze; type-level required fields; nonce | `security/approval-binding.test.ts` › *B-1…B-7* |
+| Provenance labels, ordering, `hasSimulatedOrigin`, binding, no `modelGenerated` | `security/provenance.test.ts` › *V-1…V-8* |
+| Pure lifecycle table, every pair; terminal states absorbing | `security/approval-lifecycle.test.ts` › *L-1* |
+| S0-4 refined (bans `approvals/` imports instead of any `approval` substring); no `src/approvals/`, gateway, or second Permission Engine | `architecture.test.ts` › *S0-4*, *S0-4c* |
+| No production `canonicalize` import (incl. side-effect / dynamic); dev-only exact pin; no evaluate / decision / constructors in new modules; allowed imports; no consumer outside `security/`; construction still centralized; no crypto in canonicalization | *A-1…A-6* |
+
+Mutation checks (2026-10-07): 10 injected violations (no surrogate check, no 2^53 check, `localeCompare` key sort, projection field dropped, dry-run added to the projection, `attempt` dropped from the envelope, domain tag changed, `canonicalize` imported in `src/` (static, side-effect and dynamic forms), `parseStrictJson` replaced with `JSON.parse`, envelope not frozen) were each caught, then reverted.
+
 ### Phase 2.1 hardening tests (ADR-015)
 
 | Item | Test (`tasks/hardening.test.ts`) |

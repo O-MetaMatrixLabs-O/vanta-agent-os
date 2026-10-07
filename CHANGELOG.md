@@ -8,6 +8,14 @@ once releases begin.
 
 ## [Unreleased]
 
+### Stage 1 — Scoped Approvals data model + canonicalization (ADR-017, 2026-10-07)
+
+- **Added:** `src/security/canonicalization.ts` (`vanta-jcs-v1`, `parseStrictJson`), `src/security/hashing.ts` (domain-separated SHA-256), `src/security/policy-fingerprint.ts` (minimal policy projection + fingerprint), `src/security/approval-types.ts` (envelope, binding hash, schema hash, provenance labels, nonce, pure lifecycle table).
+- **Added (tests):** `tests/security/{canonicalization,hashing,policy-fingerprint,approval-binding,provenance,approval-lifecycle}.test.ts`, `tests/fixtures/rfc8785-vectors.json`; architecture tests S0-4 refined, S0-4c and A-1…A-6 added.
+- **Added (dev):** `canonicalize@5.1.0` (exact pin, devDependency only; differential test reference).
+- **Frozen vectors (ADR-017 §5.6):** schema `f928ae8c…cbec4`, policy `fc406328…97421`, binding `1576c5f3…41c3`.
+- **Not changed:** authorization behavior, the Permission Engine, `src/tasks/**`, `src/tools/**`, Stage 0 setup/snapshot, CLI, `src/index.ts`, task-file parsing, persistence. No durable approval events: "Stage 1 defines the approval event/types semantics necessary for the model, but does not implement durable approval event persistence. Durable event recording belongs to the later stage that introduces approval persistence/consumption."
+
 ### Stage 0 — Shared security setup (P4 / IDEA-019, 2026-10-07)
 
 - **Added:** `src/security/policy-snapshot.ts` (deep-frozen `PolicySnapshot`, `POLICY_VERSION = 1`) and `src/security/setup.ts` (`createSecuritySetup`, the single construction path; `createSecurityCore` for test harnesses only).

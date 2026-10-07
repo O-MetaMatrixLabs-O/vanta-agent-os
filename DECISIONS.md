@@ -226,3 +226,12 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 ---
 
 ### Stage 0 — Shared security setup (P4 / IDEA-019): **Approved for implementation by owner 2026-10-07; PR pending owner review.** Single construction path `src/security/setup.ts` per the Stage 0 design (Q1–Q6 as recommended). No authorization-rule change.
+
+### Stage 1 — Scoped Approvals data model + canonicalization: **Approved for implementation by owner 2026-10-07; PR pending owner review.** Owner decisions:
+- **Q1:** types + pure lifecycle transition table only; no event persistence, logging, or engine integration. "Stage 1 defines the approval event/types semantics necessary for the model, but does not implement durable approval event persistence. Durable event recording belongs to the later stage that introduces approval persistence/consumption."
+- **Q2:** `parseStrictJson` implemented but not wired into task loading.
+- **Q3:** approval types live in `src/security/approval-types.ts`. S0-4 is refined to ban an independent `src/approvals/` (and any second Permission Engine / authority / gateway); it is otherwise not weakened.
+- **Q4:** no `src/index.ts` changes.
+- **Q5:** in-repo seeded deterministic generator; no fast-check.
+- **Q6:** arguments that cannot be canonically represented make the action not approvable; no canonicalization weakening; normal authorization unaffected.
+- **Q7:** tool identity read from the sealed registry `ToolDefinition`; no Stage 0 changes.

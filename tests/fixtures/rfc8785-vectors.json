@@ -1,0 +1,133 @@
+{
+  "source": "RFC 8785 Appendix B (numbers) and §3.2.2/§3.2.3 examples; expected values computed with canonicalize@5.1.0 and filtered to the vanta-jcs-v1 profile",
+  "numbers": [
+    {
+      "bits": "0000000000000000",
+      "expected": "0"
+    },
+    {
+      "bits": "8000000000000000",
+      "expected": "0"
+    },
+    {
+      "bits": "0000000000000001",
+      "expected": "5e-324"
+    },
+    {
+      "bits": "8000000000000001",
+      "expected": "-5e-324"
+    },
+    {
+      "bits": "7fefffffffffffff",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "ffefffffffffffff",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "4340000000000000",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "c340000000000000",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "433fffffffffffff",
+      "expected": "9007199254740991"
+    },
+    {
+      "bits": "4430000000000000",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "44b52d02c7e14af5",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "44b52d02c7e14af6",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "44b52d02c7e14af7",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "444b1ae4d6e2ef4e",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "444b1ae4d6e2ef4f",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "444b1ae4d6e2ef50",
+      "expected": null,
+      "note": "outside vanta-jcs-v1 (|n| >= 2^53): rejected"
+    },
+    {
+      "bits": "3eb0c6f7a0b5ed8c",
+      "expected": "9.999999999999997e-7"
+    },
+    {
+      "bits": "3eb0c6f7a0b5ed8d",
+      "expected": "0.000001"
+    },
+    {
+      "bits": "41b3de4355555553",
+      "expected": "333333333.3333332"
+    },
+    {
+      "bits": "41b3de4355555554",
+      "expected": "333333333.33333325"
+    },
+    {
+      "bits": "41b3de4355555555",
+      "expected": "333333333.3333333"
+    },
+    {
+      "bits": "41b3de4355555556",
+      "expected": "333333333.3333334"
+    },
+    {
+      "bits": "41b3de4355555557",
+      "expected": "333333333.33333343"
+    },
+    {
+      "bits": "becbf647612f3696",
+      "expected": "-0.0000033333333333333333"
+    },
+    {
+      "bits": "43143ff3c1cb0959",
+      "expected": "1424953923781206.2"
+    }
+  ],
+  "objects": [
+    {
+      "name": "rfc8785-3.2.3-sorting",
+      "input": "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}",
+      "expected": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}"
+    },
+    {
+      "name": "rfc8785-3.2.2-without-1e30",
+      "input": "{\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false],\"numbers\":[333333333.33333329,4.50,2e-3,0.000000000000000000000000001]}",
+      "expected": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+    },
+    {
+      "name": "rfc8785-3.2.2-with-1e30-rejected",
+      "input": "{\"numbers\":[1E30]}",
+      "expected": null
+    }
+  ]
+}

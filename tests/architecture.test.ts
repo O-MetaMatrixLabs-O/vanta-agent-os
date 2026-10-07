@@ -121,11 +121,21 @@ describe("architecture boundaries", () => {
     }
   });
 
-  it("S0-4 security/ depends on no CLI, tasks/, model providers, or approvals; Permission Engine never imports security/", () => {
+  it("S0-4 security/ depends on no CLI, tasks/, model providers, or an independent approvals/ module; Permission Engine never imports security/", () => {
+    // Stage 1 refinement: approval *types* live in security/approval-types.ts (the single home);
+    // an independent src/approvals/ authority remains banned (see S0-4c).
     for (const f of files(join(SRC, "security"))) {
-      for (const i of imports(f)) expect(i, `${relative(SRC, f)} -> ${i}`).not.toMatch(/(^|\/)cli(-task)?\.js$|tasks\/|providers\/|ollama|approval/i);
+      for (const i of imports(f)) expect(i, `${relative(SRC, f)} -> ${i}`).not.toMatch(/(^|\/)cli(-task)?\.js$|tasks\/|providers\/|ollama|(^|\/)approvals\//i);
     }
     expect(imports(join(SRC, "tools", "permissions.ts")).some((i) => /security/.test(i))).toBe(false);
+  });
+
+  it("S0-4c no independent approvals module, second Permission Engine, or approval gateway exists", () => {
+    const all = files(SRC).map((f) => relative(SRC, f).split("\\").join("/"));
+    expect(all.filter((f) => /(^|\/)approvals?\//i.test(f))).toEqual([]);
+    expect(all.filter((f) => /gateway|authority/i.test(f))).toEqual([]);
+    const engines = files(SRC).filter((f) => /class\s+\w*PermissionEngine\b|implements\s+PermissionEngine\b/.test(readFileSync(f, "utf8")));
+    expect(engines.map((f) => relative(SRC, f))).toEqual([join("tools", "permissions.ts")]);
   });
 
   it("S0-4b no import cycles in src/", () => {
@@ -161,5 +171,54 @@ describe("architecture boundaries", () => {
 
   it("S0-13 the Permission Engine never references idempotency (ADR-014 A4/D6: metadata, not authorization)", () => {
     expect(readFileSync(join(SRC, "tools", "permissions.ts"), "utf8")).not.toMatch(/idempot/i);
+  });
+});
+
+describe("Stage 1 architecture (scoped approvals data model)", () => {
+  const NEW = ["canonicalization", "hashing", "policy-fingerprint", "approval-types"].map((n) => join(SRC, "security", `${n}.ts`));
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it("A-1 no production code imports the canonicalize package; it is an exact-pinned devDependency only", () => {
+    for (const f of files(SRC)) for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/^canonicalize(\/|$)/);
+    // Also catch side-effect imports, require() and dynamic import() of the package.
+    for (const f of files(SRC)) expect(readFileSync(f, "utf8"), relative(SRC, f)).not.toMatch(/(from|import|require)\s*\(?\s*["']canonicalize(\/[^"']*)?["']/);
+    const pkg = JSON.parse(readFileSync(join(SRC, "..", "package.json"), "utf8"));
+    expect(pkg.dependencies?.canonicalize).toBeUndefined();
+    expect(pkg.devDependencies?.canonicalize).toBe("5.1.0");
+  });
+
+  it("A-2 new modules never evaluate, invoke, execute, decide, grant, or construct security cores", () => {
+    for (const f of NEW) {
+      const src = strip(readFileSync(f, "utf8"));
+      expect(src, relative(SRC, f)).not.toMatch(/\.(evaluate|invoke|execute|dispatch|resume|consume)\s*\(|new\s+(\w*PermissionEngine|\w*Orchestrator|\w*ToolRegistry)\b|createSecurity(Setup|Core)|decision\s*:|["'](allow|deny|ask|allow_with_approval)["']|allow_with_approval|autonomyLevel\s*=/);
+    }
+  });
+
+  it("A-3 new modules import only node:crypto (not in canonicalization), security/ siblings, and (type-only) tool/core types", () => {
+    for (const f of NEW) {
+      const src = readFileSync(f, "utf8");
+      for (const i of imports(f)) expect(i, relative(SRC, f)).toMatch(/^node:crypto$|^\.\/[a-z-]+\.js$|^\.\.\/tools\/registry\.js$|^\.\.\/core\/types\.js$/);
+      const value = [...src.matchAll(/^import\s+(?!type)[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+      expect(value.filter((i) => i.startsWith("../")), relative(SRC, f)).toEqual([]);
+      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/tasks\/|(^|\/)cli|mcp\/|model\/|tools\/(orchestrator|permissions)/);
+    }
+  });
+
+  it("A-4 nothing outside security/ imports the Stage 1 modules (no wiring yet)", () => {
+    for (const f of files(SRC).filter((f) => !f.startsWith(join(SRC, "security")))) {
+      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types)\.js$/);
+    }
+    for (const f of files(join(SRC, "security")).filter((f) => !NEW.includes(f))) {
+      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types)\.js$/);
+    }
+  });
+
+  it("A-5 Stage 0 construction remains centralized (S0 suite above still applies unchanged)", () => {
+    const constructors = files(SRC).filter((f) => /new\s+\w*PermissionEngine\s*\(/.test(strip(readFileSync(f, "utf8"))));
+    expect(constructors.map((f) => relative(SRC, f))).toEqual([join("security", "setup.ts")]);
+  });
+
+  it("A-6 canonicalization has no crypto dependency", () => {
+    expect(imports(join(SRC, "security", "canonicalization.ts")).filter((i) => /crypto/.test(i))).toEqual([]);
   });
 });
