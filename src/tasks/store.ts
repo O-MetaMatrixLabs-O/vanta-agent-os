@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { acquireLock, assessLock, LockHeldError, systemLockEnvironment, type AcquiredLock, type LockAssessment, type LockEnvironment } from "./lock.js";
 import { replay, type TaskEvent, type TaskRecord } from "./types.js";
 
 export class TaskStoreError extends Error {
@@ -20,20 +21,25 @@ export class TaskStoreError extends Error {
   }
 }
 
-export class TaskLockedError extends TaskStoreError {
-  constructor(id: string) {
-    super(`task ${id} is locked by another process (remove ${id}/lock only if that process is gone)`);
-    this.name = "TaskLockedError";
-  }
-}
+/** Re-exported under the store's historical name. */
+export { LockHeldError as TaskLockedError };
 
 const ID_PATTERN = /^t-[0-9a-z-]{8,80}$/;
 
 export class FileTaskStore {
   readonly root: string;
+  private readonly held = new Set<() => void>();
 
-  constructor(dataDir: string) {
+  constructor(
+    dataDir: string,
+    private readonly lockEnv: LockEnvironment = systemLockEnvironment,
+  ) {
     this.root = join(dataDir, "tasks");
+  }
+
+  /** Release every lock this store currently holds (exit / signal handlers). */
+  releaseAll(): void {
+    for (const r of [...this.held]) r();
   }
 
   newId(now: number): string {
@@ -54,28 +60,50 @@ export class FileTaskStore {
     mkdirSync(this.dir(id), { recursive: true });
   }
 
-  lock(id: string): () => void {
-    const p = join(this.dir(id), "lock");
-    let fd: number;
-    try {
-      fd = openSync(p, "wx");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new TaskLockedError(id);
-      throw err;
-    }
-    writeSync(fd, `${process.pid}\n`);
-    fsyncSync(fd);
-    closeSync(fd);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      rmSync(p, { force: true });
+  /** Acquire the task's single-writer lock (reclaiming it only if provably stale). */
+  acquire(id: string): AcquiredLock {
+    const lock = acquireLock(join(this.dir(id), "lock"), this.lockEnv);
+    const release = () => {
+      this.held.delete(release);
+      lock.release();
     };
+    this.held.add(release);
+    return { ...lock, release };
+  }
+
+  /** Back-compat helper: acquire and return the release function. */
+  lock(id: string): () => void {
+    return this.acquire(id).release;
+  }
+
+  /** Read-only lock assessment (never modifies the lock). */
+  inspectLock(id: string): LockAssessment {
+    return assessLock(join(this.dir(id), "lock"), this.lockEnv);
   }
 
   isLocked(id: string): boolean {
     return existsSync(join(this.dir(id), "lock"));
+  }
+
+  // ---- cross-process pause request (control/pause-request) ----
+
+  /** Written by any process; consumed (deleted) only by the lock owner. Never touches events.jsonl. */
+  requestPause(id: string, at: number): void {
+    mkdirSync(join(this.dir(id), "control"), { recursive: true });
+    writeJsonAtomic(join(this.dir(id), "control", "pause-request"), { requestedAt: at, pid: process.pid });
+  }
+
+  pauseRequest(id: string): { requestedAt?: number } | undefined {
+    try {
+      return JSON.parse(readFileSync(join(this.dir(id), "control", "pause-request"), "utf8")) as { requestedAt?: number };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      return {}; // present but unreadable: still a request
+    }
+  }
+
+  clearPauseRequest(id: string): void {
+    rmSync(join(this.dir(id), "control", "pause-request"), { force: true });
   }
 
   append(id: string, event: TaskEvent): void {

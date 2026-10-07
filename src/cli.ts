@@ -149,13 +149,16 @@ async function runTaskCli(argv: string[]): Promise<number> {
   const model = new OllamaProvider({ baseUrl: config.modelEndpoint, model: config.modelName, timeoutMs: config.modelTimeoutMs });
   const runtime = new VantaRuntime({ model, registry, orchestrator, logger, maxToolCallsPerTurn: config.maxToolCallsPerTurn });
   const build = async () => {
-    if (argv[0] !== "status") {
+    if (argv[0] !== "status" && argv[0] !== "pause") {
       const serverConfig = timeServerStdioConfig();
       await gateway.connect(serverConfig);
       await gateway.registerTools(serverConfig.id, registry);
     }
+    const store = new FileTaskStore(config.dataDir);
+    // Release only locks this process owns, on any exit path.
+    process.once("exit", () => store.releaseAll());
     return new TaskEngine({
-      store: new FileTaskStore(config.dataDir),
+      store,
       tools: orchestrator,
       toolMetadata: registry,
       model: runtime,

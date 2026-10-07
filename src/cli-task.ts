@@ -4,13 +4,18 @@
  *   npm run vanta -- task run examples/tasks/time-pair.json
  *   npm run vanta -- task status [id]
  *   npm run vanta -- task resume <id>
+ *   npm run vanta -- task pause <id>
  *
- * Ctrl-C cancels a running task cooperatively. Exit codes: COMPLETED 0,
- * FAILED 1, AWAITING_APPROVAL 3, BLOCKED 4, PAUSED 5, CANCELLED 130, usage 64.
+ * Ctrl-C / SIGTERM cancel a running task cooperatively.
+ * run/resume exit codes: COMPLETED 0, FAILED 1, AWAITING_APPROVAL 3,
+ * BLOCKED 4, PAUSED 5, CANCELLED 130. pause: requested/applied/no-op 0
+ * (BLOCKED after recovery 4), invalid state 6. Lock held by a live or
+ * unverifiable owner: 7. Usage: 64.
  */
 
 import { readFileSync } from "node:fs";
-import type { TaskEngine } from "./tasks/engine.js";
+import { TaskEngineError, type TaskEngine } from "./tasks/engine.js";
+import { TaskLockedError } from "./tasks/store.js";
 import { TaskStatus, type TaskRecord } from "./tasks/types.js";
 
 export const TASK_EXIT: Record<string, number> = {
@@ -22,7 +27,9 @@ export const TASK_EXIT: Record<string, number> = {
   [TaskStatus.CANCELLED]: 130,
 };
 
-const USAGE = "Usage: npm run vanta -- task run <file.json> | task status [id] | task resume <id>\n";
+const USAGE = "Usage: npm run vanta -- task run <file.json> | task status [id] | task resume <id> | task pause <id>\n";
+export const EXIT_INVALID_STATE = 6;
+export const EXIT_LOCKED = 7;
 
 export function formatTask(t: TaskRecord): string {
   const lines = [
@@ -50,7 +57,40 @@ function explain(t: TaskRecord, autonomyLevel: number): string {
 }
 
 export async function taskMain(argv: string[], engine: () => Promise<TaskEngine>, autonomyLevel: number): Promise<number> {
+  try {
+    return await taskCommand(argv, engine, autonomyLevel);
+  } catch (err) {
+    if (err instanceof TaskLockedError) {
+      process.stderr.write(`[vanta] ${err.message}\n`);
+      return EXIT_LOCKED;
+    }
+    throw err;
+  }
+}
+
+async function taskCommand(argv: string[], engine: () => Promise<TaskEngine>, autonomyLevel: number): Promise<number> {
   const [cmd, arg] = argv;
+  if (cmd === "pause" && arg) {
+    const e = await engine();
+    try {
+      const r = await e.pause(arg);
+      if (r.kind === "requested")
+        process.stderr.write(`[vanta] pause requested for ${arg}: it is running in another process and pauses at its next step boundary. An in-flight step is not interrupted. Check with \`task status ${arg}\`.\n`);
+      else if (r.kind === "noop") process.stderr.write(`[vanta] ${arg} is already PAUSED.\n`);
+      else {
+        process.stdout.write(formatTask(r.task));
+        process.stderr.write(`[vanta] ${arg} was not running (owner gone); recovered → ${r.status}.\n${explain(r.task, autonomyLevel)}`);
+        if (r.status === TaskStatus.BLOCKED) return TASK_EXIT[TaskStatus.BLOCKED]!;
+      }
+      return 0;
+    } catch (err) {
+      if (err instanceof TaskEngineError) {
+        process.stderr.write(`[vanta] ${err.message}\n`);
+        return EXIT_INVALID_STATE;
+      }
+      throw err;
+    }
+  }
   if (cmd === "status") {
     const e = await engine();
     if (arg) process.stdout.write(formatTask(e.get(arg)));
@@ -70,6 +110,7 @@ export async function taskMain(argv: string[], engine: () => Promise<TaskEngine>
       void e.cancel(id);
     };
     process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigint);
     try {
       const t = cmd === "run" ? await e.start(id) : await e.resume(id);
       process.stdout.write(formatTask(t));
@@ -77,6 +118,7 @@ export async function taskMain(argv: string[], engine: () => Promise<TaskEngine>
       return TASK_EXIT[t.status] ?? 1;
     } finally {
       process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigint);
     }
   }
   process.stderr.write(USAGE);

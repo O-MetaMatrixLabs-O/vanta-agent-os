@@ -61,6 +61,11 @@ export interface TaskEngineOptions {
   backoffCapMs?: number;
 }
 
+export type PauseResult =
+  | { kind: "requested"; status: Phase2TaskStatus }
+  | { kind: "noop"; status: Phase2TaskStatus }
+  | { kind: "applied"; status: Phase2TaskStatus; task: TaskRecord };
+
 export class TaskEngineError extends Error {
   constructor(message: string) {
     super(message);
@@ -170,12 +175,34 @@ export class TaskEngine {
     });
   }
 
-  /** Cooperative pause of a running task: takes effect at the next step boundary; never aborts a step. */
-  pause(id: string): boolean {
+  /**
+   * Cooperative pause. Never aborts an in-flight step.
+   * - Running in THIS process → flag; applied at the next step boundary.
+   * - EXECUTING with a live lock owner (another process) → persist
+   *   control/pause-request; that owner applies it at its next step boundary.
+   * - EXECUTING with no / stale lock (owner crashed) → take the lock and run
+   *   crash recovery (→ PAUSED, or BLOCKED if a dispatched non-idempotent
+   *   step's outcome is unknown).
+   * - PAUSED → no-op. CREATED / AWAITING_APPROVAL / BLOCKED / terminal → rejected.
+   */
+  async pause(id: string): Promise<PauseResult> {
     const run = this.runs.get(id);
-    if (!run) return false;
-    run.pauseRequested = true;
-    return true;
+    if (run) {
+      run.pauseRequested = true;
+      return { kind: "requested", status: TaskStatus.EXECUTING };
+    }
+    const t = this.o.store.load(id);
+    if (t.status === TaskStatus.PAUSED) return { kind: "noop", status: t.status };
+    if (t.status !== TaskStatus.EXECUTING) {
+      throw new TaskEngineError(`cannot pause a task in ${t.status}${t.status === TaskStatus.AWAITING_APPROVAL ? " (nothing is executing; it is already stopped)" : ""}`);
+    }
+    const lock = this.o.store.inspectLock(id);
+    if (lock.state === "active") {
+      this.o.store.requestPause(id, this.clock.now());
+      return { kind: "requested", status: t.status };
+    }
+    const after = await this.withLock(id, async (cur) => (cur.status === TaskStatus.EXECUTING ? this.recover(cur) : cur));
+    return { kind: "applied", status: after.status, task: after };
   }
 
   /**
@@ -204,11 +231,16 @@ export class TaskEngine {
   // ------------------------------------------------------------ internals
 
   private async withLock(id: string, fn: (t: TaskRecord) => Promise<TaskRecord>): Promise<TaskRecord> {
-    const release = this.o.store.lock(id);
+    const lock = this.o.store.acquire(id);
     try {
-      return await fn(this.o.store.load(id));
+      let t = this.o.store.load(id);
+      if (lock.reclaimed) {
+        this.logger.warn("task.lock_reclaimed", { fields: { taskId: id, reason: lock.reclaimed.reason } });
+        t = this.emit(t, { type: "lock_reclaimed", at: this.clock.now(), previousOwner: { ...lock.reclaimed.previousOwner, reason: lock.reclaimed.reason } });
+      }
+      return await fn(t);
     } finally {
-      release();
+      lock.release();
     }
   }
 
@@ -229,6 +261,11 @@ export class TaskEngine {
     const intent = t.openIntent;
     const at = this.clock.now();
     if (intent) {
+      if (intent.dispatched === false) {
+        // Intent recorded but the external call was never sent: known not executed.
+        t = this.emit(t, { type: "step_finished", at, stepId: intent.stepId, status: "PENDING", countsAttempt: false, toolCall: false, activeMs: 0, error: "interrupted before dispatch; not executed" });
+        return this.status(t, TaskStatus.PAUSED, "recovered_after_crash");
+      }
       if (intent.idempotent) {
         t = this.emit(t, { type: "step_finished", at, stepId: intent.stepId, status: "PENDING", countsAttempt: true, toolCall: false, activeMs: 0, error: "interrupted; recovered (idempotent)" });
         return this.status(t, TaskStatus.PAUSED, "recovered_after_crash");
@@ -242,7 +279,7 @@ export class TaskEngine {
         toolCall: false,
         activeMs: 0,
         outcomeUnknown: true,
-        error: "process interrupted during a non-idempotent step; outcome unknown",
+        error: "process interrupted after dispatch of a non-idempotent step; outcome unknown",
       });
       return this.status(t, TaskStatus.BLOCKED, "outcome_unknown_after_crash");
     }
@@ -252,13 +289,15 @@ export class TaskEngine {
   private async runTask(t: TaskRecord): Promise<TaskRecord> {
     const run: Run = { controller: new AbortController() };
     this.runs.set(t.id, run);
+    this.o.store.clearPauseRequest(t.id); // a request from before this run is moot
     try {
       t = this.status(t, TaskStatus.EXECUTING);
       for (let i = 0; i < t.definition.steps.length; i++) {
         const spec = t.definition.steps[i] as StepSpec;
         if ((t.steps[i] as { status: StepStatus }).status === "SUCCEEDED") continue;
         if (run.controller.signal.aborted) return this.stopForAbort(t, run);
-        if (run.pauseRequested) return this.status(t, TaskStatus.PAUSED, "paused_by_owner");
+        const paused = this.pauseAtBoundary(t, run);
+        if (paused) return paused;
         const r = await this.runStep(t, spec, run);
         t = r.t;
         if (!r.continue) return t;
@@ -267,6 +306,17 @@ export class TaskEngine {
     } finally {
       this.runs.delete(t.id);
     }
+  }
+
+  /** Step boundary: apply an in-process or persisted (cross-process) pause request. */
+  private pauseAtBoundary(t: TaskRecord, run: Run): TaskRecord | undefined {
+    const req = this.o.store.pauseRequest(t.id);
+    if (!run.pauseRequested && !req) return undefined;
+    if (req) {
+      t = this.emit(t, { type: "pause_request_consumed", at: this.clock.now(), requestedAt: req.requestedAt });
+      this.o.store.clearPauseRequest(t.id);
+    }
+    return this.status(t, TaskStatus.PAUSED, req ? "paused_by_request" : "paused_by_owner");
   }
 
   private stopForAbort(t: TaskRecord, run: Run): TaskRecord {
@@ -315,7 +365,21 @@ export class TaskEngine {
       try {
         outcome =
           spec.kind === "tool"
-            ? classifyTool(await this.o.tools.invoke({ toolName: spec.tool, args, requestedBy: "system", sessionId: t.id, callId: `${spec.id}#${attempt}`, signal: attemptCtl.signal }), idempotent)
+            ? classifyTool(
+                await this.o.tools.invoke({
+                  toolName: spec.tool,
+                  args,
+                  requestedBy: "system",
+                  sessionId: t.id,
+                  callId: `${spec.id}#${attempt}`,
+                  signal: attemptCtl.signal,
+                  // Durable checkpoint BEFORE the call is sent; if it fails, nothing is sent.
+                  onDispatch: () => {
+                    t = this.emit(t, { type: "step_dispatched", at: this.clock.now(), stepId: spec.id, attempt });
+                  },
+                }),
+                idempotent,
+              )
             : await this.runModel(spec, t, attemptCtl.signal);
       } finally {
         cancelTimer();
@@ -354,6 +418,11 @@ export class TaskEngine {
           }
           t = this.emit(t, { type: "active_time", at: this.clock.now(), ms: this.clock.now() - s0 });
           if (run.controller.signal.aborted) return { t: this.stopForAbort(t, run), continue: false };
+          const paused = this.pauseAtBoundary(t, run);
+          if (paused) {
+            t = this.emit(t, { type: "step_reset", at: this.clock.now(), stepId: spec.id, reason: "paused" });
+            return { t: paused, continue: false };
+          }
           continue;
         }
       }
@@ -398,13 +467,18 @@ function resolveArgs(spec: ToolStepSpec, t: TaskRecord): Record<string, JsonValu
   return out;
 }
 
-/** Map an orchestrator result to a step outcome (ADR-014 §4–§6, D5, D6). */
+/**
+ * Map an orchestrator result to a step outcome (ADR-014 §4–§6, D5, D6, and the
+ * 2026-10-07 addendum). `outcomeUnknown` means: "The system cannot establish
+ * whether an external side effect occurred." Only a call that was DISPATCHED
+ * and produced no established result is unknown. Everything else is known.
+ */
 export function classifyTool(r: ToolInvocationResult, idempotent: boolean): Outcome {
-  const executed = r.executed;
+  const dispatched = r.dispatched === true;
   switch (r.status) {
     case "success":
     case "dry_run_simulated":
-      return { kind: "success", output: r.output ?? "", resultStatus: r.status, toolCall: true };
+      return { kind: "success", output: r.output ?? "", resultStatus: r.status, toolCall: r.status === "success" };
     case "approval_required":
       return { kind: "awaiting", reason: r.error ?? "approval_required" };
     case "denied":
@@ -412,15 +486,17 @@ export function classifyTool(r: ToolInvocationResult, idempotent: boolean): Outc
     case "skipped":
       return { kind: "fail", error: `${r.status}: ${r.error ?? ""}`, resultStatus: r.status, countsAttempt: r.status === "invalid_arguments", toolCall: false };
     case "cancelled":
-      if (executed && !idempotent) return { kind: "unknown", error: "cancelled during a non-idempotent tool call", resultStatus: r.status };
-      return { kind: "cancelled", error: r.error ?? "cancelled", resultStatus: r.status, executed, toolCall: executed };
+      if (dispatched && !idempotent) return { kind: "unknown", error: "cancelled after dispatch of a non-idempotent tool call", resultStatus: r.status };
+      return { kind: "cancelled", error: r.error ?? "cancelled", resultStatus: r.status, executed: dispatched, toolCall: dispatched };
     case "timeout":
     case "tool_error":
-      if (!executed) return { kind: "fail", error: r.error ?? r.status, resultStatus: r.status, countsAttempt: true, toolCall: false };
+      // A response was received and the tool said it failed: known failure.
       if (r.failureKind === "tool_reported") return { kind: "fail", error: r.error ?? "tool error", resultStatus: r.status, countsAttempt: true, toolCall: true };
-      // timeout / exception: the call may or may not have taken effect.
+      // Never sent (no executor, not connected, checkpoint failed, …): known, nothing happened. Safe to retry.
+      if (!dispatched) return { kind: "retry", error: `not dispatched: ${r.error ?? r.status}`, resultStatus: r.status, toolCall: false };
+      // Sent, but no result established (timeout, transport drop, exception).
       return idempotent
         ? { kind: "retry", error: r.error ?? r.status, resultStatus: r.status, toolCall: true }
-        : { kind: "unknown", error: `${r.status} during a non-idempotent tool call: ${r.error ?? ""}`, resultStatus: r.status };
+        : { kind: "unknown", error: `${r.status} after dispatch of a non-idempotent tool call: ${r.error ?? ""}`, resultStatus: r.status };
   }
 }

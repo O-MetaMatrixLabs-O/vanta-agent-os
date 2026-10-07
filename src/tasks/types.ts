@@ -203,7 +203,12 @@ export interface TaskRecord {
   usage: { attemptsTotal: number; toolCalls: number; activeMs: number };
   steps: StepRecord[];
   /** Index of the step with an open intent (started, no result), if any. */
-  openIntent?: { stepId: string; attempt: number; idempotent: boolean };
+  /**
+   * Step with an open intent (started, no result). `dispatched` becomes true
+   * once the external call may have been sent. A missing field (older logs) is
+   * treated as dispatched (conservative).
+   */
+  openIntent?: { stepId: string; attempt: number; idempotent: boolean; dispatched?: boolean };
 }
 
 // ---------------------------------------------------------------- events
@@ -212,6 +217,12 @@ export type TaskEvent =
   | { type: "created"; at: number; task: TaskRecord }
   | { type: "status"; at: number; to: Phase2TaskStatus; reason?: string }
   | { type: "step_started"; at: number; stepId: string; attempt: number; idempotent: boolean }
+  /** Checkpoint written immediately before the external call is sent. */
+  | { type: "step_dispatched"; at: number; stepId: string; attempt: number }
+  /** A stale lock from a dead / PID-reused owner was reclaimed (audit). */
+  | { type: "lock_reclaimed"; at: number; previousOwner: JsonValue }
+  /** A cross-process pause request was applied at a step boundary (audit). */
+  | { type: "pause_request_consumed"; at: number; requestedAt?: number }
   | {
       type: "step_finished";
       at: number;
@@ -253,9 +264,16 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       if (t.status !== TaskStatus.EXECUTING) throw new Error(`step_started while ${t.status}`);
       const s = step(e.stepId);
       s.status = "RUNNING";
-      t.openIntent = { stepId: e.stepId, attempt: e.attempt, idempotent: e.idempotent };
+      t.openIntent = { stepId: e.stepId, attempt: e.attempt, idempotent: e.idempotent, dispatched: false };
       break;
     }
+    case "step_dispatched":
+      if (!t.openIntent || t.openIntent.stepId !== e.stepId) throw new Error("step_dispatched without matching intent");
+      t.openIntent.dispatched = true;
+      break;
+    case "lock_reclaimed":
+    case "pause_request_consumed":
+      break;
     case "step_finished": {
       const s = step(e.stepId);
       s.status = e.status;

@@ -33,6 +33,12 @@ export interface ToolInvocationRequest {
    * never affects authorization.
    */
   signal?: AbortSignal;
+  /**
+   * Called synchronously immediately BEFORE the external call is dispatched
+   * (e.g. right before the MCP request is sent). If it throws, the call is
+   * not dispatched. Used by the Task Engine to checkpoint "dispatched".
+   */
+  onDispatch?: () => void;
 }
 
 /** Why a failed execution failed. Lets callers tell a tool-reported error from an unknown outcome. */
@@ -66,6 +72,12 @@ export interface ToolInvocationResult {
   taskState?: "AWAITING_APPROVAL";
   /** Set for tool_error / timeout / cancelled-after-execution. */
   failureKind?: ToolFailureKind;
+  /**
+   * True once the external call may have been sent (the dispatch point was
+   * passed). false = the call was certainly not sent, so no side effect could
+   * have occurred. Pre-execution outcomes are always false.
+   */
+  dispatched?: boolean;
   /** True if the executor was actually invoked. */
   executed: boolean;
   dryRun: boolean;
@@ -81,10 +93,17 @@ export interface ToolExecutionOutput {
 
 /** Executes an already-authorized tool. Implemented by MCP gateway / native tools. */
 export interface ToolExecutor {
+  /**
+   * If true, the executor calls `options.onDispatch()` itself immediately
+   * before sending the external request, so failures before that point are
+   * known not-dispatched. Otherwise the orchestrator conservatively marks the
+   * call dispatched just before invoking `execute`.
+   */
+  readonly reportsDispatch?: boolean;
   execute(
     tool: ToolDefinition,
     args: Record<string, JsonValue>,
-    options: { signal: AbortSignal; timeoutMs: number },
+    options: { signal: AbortSignal; timeoutMs: number; onDispatch?: () => void },
   ): Promise<ToolExecutionOutput>;
 }
 
@@ -203,6 +222,12 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
       return finish({ ok: false, status: "cancelled", executed: false, permission, error: "cancelled before execution" });
     }
 
+    let dispatched = false;
+    const markDispatched = () => {
+      if (dispatched) return;
+      request.onDispatch?.(); // may throw → call is not dispatched
+      dispatched = true;
+    };
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     let onCallerAbort: (() => void) | undefined;
@@ -222,7 +247,12 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
           reject(new ToolTimeoutError(this.timeoutMs));
         }, this.timeoutMs);
       });
-      const execution = executor.execute(tool, args, { signal: controller.signal, timeoutMs: this.timeoutMs });
+      if (!executor.reportsDispatch) markDispatched();
+      const execution = executor.execute(tool, args, {
+        signal: controller.signal,
+        timeoutMs: this.timeoutMs,
+        onDispatch: markDispatched,
+      });
       execution.catch(() => undefined); // avoid unhandled rejection if timeout wins
       const out = await Promise.race([execution, timeout, callerAbort]);
 
@@ -233,6 +263,7 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
           executed: true,
           permission,
           output: out.content,
+          dispatched,
           failureKind: "tool_reported",
           error: out.content || "tool reported an error",
         });
@@ -241,21 +272,23 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
         ok: true,
         status: "success",
         executed: true,
+        dispatched,
         permission,
         output: out.content,
         structured: out.structured,
       });
     } catch (err) {
       if (err instanceof ToolTimeoutError) {
-        return finish({ ok: false, status: "timeout", executed: true, failureKind: "timeout", permission, error: err.message });
+        return finish({ ok: false, status: "timeout", executed: true, dispatched, failureKind: "timeout", permission, error: err.message });
       }
       if (err instanceof ToolCancelledError || request.signal?.aborted) {
-        return finish({ ok: false, status: "cancelled", executed: true, failureKind: "aborted", permission, error: "cancelled during execution" });
+        return finish({ ok: false, status: "cancelled", executed: true, dispatched, failureKind: "aborted", permission, error: dispatched ? "cancelled after dispatch" : "cancelled before dispatch" });
       }
       return finish({
         ok: false,
         status: "tool_error",
         executed: true,
+        dispatched,
         failureKind: "exception",
         permission,
         error: err instanceof Error ? err.message : String(err),
