@@ -1,0 +1,40 @@
+{
+  "name": "@metamatrix/vanta-agent-os",
+  "version": "0.0.0",
+  "description": "Vanta Agent OS — local-first, model-agnostic autonomous AI agent runtime (Phase 0 scaffolding)",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "npm@9",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "keywords": [
+    "agent",
+    "mcp",
+    "local-first",
+    "ollama",
+    "vanta"
+  ],
+  "author": "MetaMatrix Labs LLC",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  }
+}
