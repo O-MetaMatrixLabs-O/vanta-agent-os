@@ -17,7 +17,11 @@
   - One corrective defect, C1: a torn event-log tail followed by an append makes the log unreadable. It fails closed.
   - Plus C2, docs drift.
   - New PROPOSED ideas IDEA-016–021.
-- **Next phase: TBD by the owner.** The number 3 is retired. The review recommends a small corrective Phase 2.1, then per-step approvals (IDEA-008), before Phase 4.
+- **Phase 2.1 (Task Engine Hardening, ADR-015): implemented, PR awaiting owner review.** It covers C1, C2, P5 and P6; 127 passed, 2 skipped.
+- **Owner direction 2026-10-07 (ADR-016, accepted in principle, NOT implemented):**
+  - The next capability is **Scoped Approvals**; it has **not started**.
+  - P1 and P2 are approved in principle; P3 is deferred; P4 is required before MCP config or a Gateway.
+- **Next phase (previous note): TBD by the owner.** The number 3 is retired. The review recommends a small corrective Phase 2.1, then per-step approvals (IDEA-008), before Phase 4.
 - **Roadmap renumbered (D1):** old 1 + old 2 (Tool System) → Phase 1 (complete); old 3 (Task Engine) → Phase 2; the number 3 is retired; 4–10 are unchanged.
 
 Phase 0 is complete. ADR-003 is accepted. ADR-012 was revised and approved on 2026-10-07 and includes a pipeline-ordering addendum.

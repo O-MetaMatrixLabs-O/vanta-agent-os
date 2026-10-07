@@ -191,3 +191,30 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
   - **Recovery:** an intent checkpoint is written before each attempt and a result checkpoint after it. On boot, nothing auto-resumes. An open intent on an explicitly idempotent step pauses the task; an open intent on any other step blocks it. Permission is re-evaluated on every attempt and after recovery.
   - **Autonomy:** ADR-012 is unchanged. At autonomy 0, a tool step stops the task in AWAITING_APPROVAL with zero executor calls. No approval mechanism is added (IDEA-005; IDEA-008 proposed).
 - **Open questions:** all resolved by D1–D10.
+
+---
+
+### ADR-015 — Phase 2.1 Task Engine hardening
+
+- **Status:** Accepted 2026-10-07; implemented on branch `phase-2.1-task-engine-hardening`.
+- **Full text:** [docs/adr/ADR-015-task-engine-hardening.md](./docs/adr/ADR-015-task-engine-hardening.md)
+- **Decisions:**
+  - **C1:** trim only an unfinished final event-log line, under the lock, and record `log_tail_repaired`. Short writes are errors. Mid-log corruption stays fatal.
+  - **C2:** wording only; changing autonomy is configuration, not approval.
+  - **P5:** model-step logs carry `taskId`/`stepId`/`attempt`.
+  - **P6:** dry-run steps are marked `simulated` on the task and step and shown in status. Consumers of simulated outputs are marked, not refused.
+- No authority or autonomy change.
+
+---
+
+### ADR-016 — Architectural direction: scoped approvals, provenance, audit
+
+- **Status:** **Accepted in principle 2026-10-07 — design direction, NOT implemented.**
+- **Full text:** [docs/adr/ADR-016-architectural-direction-approvals-provenance.md](./docs/adr/ADR-016-architectural-direction-approvals-provenance.md)
+- **Summary:**
+  - Risk, Autonomy, Approval and Provenance are separate concepts. Raising autonomy never implicitly raises authority.
+  - The next capability is **Scoped Approvals**, bound to task ID, step ID, tool, argument hash and policy context. Any change to the action invalidates the approval.
+  - P1 (general data/argument provenance, conservative initial policy) and P2 (authorization audit) are approved in principle.
+  - P3 (redaction) is deferred: credentials should never enter task state or model context.
+  - P4 (shared setup) is required before MCP configuration or a Gateway.
+

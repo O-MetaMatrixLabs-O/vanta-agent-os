@@ -84,6 +84,32 @@ All task tests are hermetic: temp data dir, `FakeClock`, scripted model, fake na
 | T28 BLOCKED cannot be cancelled or resumed | *T14 … ; T28 …* |
 | T29 limits from env, clamped, snapshotted at creation | *T29 …* |
 
+### Phase 2.1 hardening tests (ADR-015)
+
+| Item | Test (`tasks/hardening.test.ts`) |
+|---|---|
+| C1 torn final line → resume trims under lock, `log_tail_repaired`, reload succeeds | *C1-1* |
+| C1 newline-terminated unparsable final line trimmed | *C1-2* |
+| C1 mid-log corruption still a hard failure, file untouched, no execution | *C1-3* |
+| C1 short writes (append, snapshot) are errors; the next owner trims the fragment | *C1-4* |
+| C1 trimming only under the lock (reads and refused locks never modify) | *C1-5* |
+| P5 model-step logs carry taskId/stepId/attempt across retries | *P5-1* |
+| P5 log context is log-only | *P5-2* |
+| P6 simulated step/task/consumer marked, nothing executed, shown in status, persisted | *P6-1* |
+| P6 real execution carries no marker | *P6-2* |
+| C2 | wording only; existing tests unchanged in meaning (smoke-test title updated) |
+
+Mutation checks (temporarily applied, then reverted), and the tests that failed:
+
+| Change | Failing tests |
+|---|---|
+| C1 trim disabled | C1-1, C1-2, C1-4 |
+| Short-write check disabled | C1-4 |
+| P6 marker removed | P6-1 |
+| P5 context dropped | P5-1 |
+
+Totals after Phase 2.1: **127 passed, 2 skipped**.
+
 ### Addendum tests (2026-10-07)
 
 | Case | Test |

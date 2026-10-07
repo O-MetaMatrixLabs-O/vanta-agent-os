@@ -4,6 +4,17 @@ Phases are sequential by dependency.
 
 **Renumbering (2026-10-07, ADR-014 D1):** old 1 + old 2 (Tool System) → **Phase 1**; old 3 (Task Engine) → **Phase 2**; the number 3 is retired; 4–10 are unchanged.
 
+**Conceptual sequence (owner, 2026-10-07; ADR-016):**
+
+1. Phase 1 Tool System ✅
+2. Phase 2 Task Engine ✅
+3. **Phase 2.1 Task Engine Hardening 🚧** (ADR-015)
+4. **Next capability: Scoped Approvals** (design target only; not implemented)
+5. **Then: Bounded Autonomous Execution** (the former "Phase 4 Autonomous Loop")
+6. **MCP configuration and the Gateway** are placed by dependency order. **P4 (shared setup / single composition root) must precede both.**
+
+The number **3 is retired and will not be reused**. Phases 5–10 below remain the long-range plan; their numbers are kept for reference stability.
+
 Ideas in [AGENT_IDEAS.md](./AGENT_IDEAS.md) do **not** auto-enter a phase.
 
 ## Phase 0 — Architecture (**complete**)
@@ -39,7 +50,7 @@ Tool System foundation, folded into Phase 1 (formerly Phase 2; ADR-014 D1):
 - [x] Dry-run path verified for write-class tools (test fixture only; no real write tool exists)
 - [x] Integration tests with mock MCP server
 
-## Phase 2 — Task Engine (**implemented; in owner review**, ADR-014)
+## Phase 2 — Task Engine (**complete**, merged PR #3, ADR-014)
 
 Smallest viable engine for bounded, sequential, multi-step tasks defined in JSON. Includes persistence, recovery, cancellation, and configurable limits. Tool steps go only through the ToolOrchestrator and the Permission Engine.
 
@@ -53,13 +64,28 @@ Smallest viable engine for bounded, sequential, multi-step tasks defined in JSON
 - [x] Crash recovery without auto-resume; no re-execution of unknown outcomes
 - [x] Autonomy 0 → AWAITING_APPROVAL with zero tool calls; resume re-evaluates the current policy
 - [x] CLI `task run | status | resume`; Ctrl-C cancels
-- [ ] Owner review + merge; owner run on Pi 5
+- [x] Owner review + merge
+- [ ] Owner run on Pi 5
+
+## Phase 2.1 — Task Engine Hardening (**implemented; in owner review**, ADR-015)
+
+Durability, auditability and truthfulness only. There is no new authority or autonomy.
+
+- [x] C1: crash-safe event-log tail repair (under the lock); short writes are errors; mid-log corruption still fatal
+- [x] C2: wording drift fixed (changing autonomy = configuration, not approval)
+- [x] P5: model-step logs carry taskId / stepId / attempt
+- [x] P6: dry-run steps marked `simulated` (task + step) and shown in `task status`
+- [ ] Owner review + merge
+
+## Next capability — Scoped Approvals (**design target only**, ADR-016; IDEA-008)
+
+Approvals are bound to task ID, step ID, tool, argument hash and policy context; any change to the action invalidates the approval. P1 (general provenance) and P2 (authorization audit) are approved in principle and come with or before it. **Not started.**
 
 ## Phase 3 — (retired)
 
 The number 3 is retired. The old Phase 3 (Task Engine) became the new Phase 2 (ADR-014 D1). Phases 4–10 keep their numbers, so existing references stay valid.
 
-## Phase 4 — Autonomous Loop (**planned**)
+## Phase 4 — Autonomous Loop / Bounded Autonomous Execution (**planned; after Scoped Approvals**)
 
 Bounded plan → execute → observe → evaluate loop.
 

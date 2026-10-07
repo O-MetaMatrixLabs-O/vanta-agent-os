@@ -194,8 +194,8 @@ Each idea must include:
 - **Potential risks:** Approval fatigue; approval scope creep (blanket approvals).
 - **Estimated complexity:** M
 - **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** APPROVED (next capability design target; not implemented)
+- **Owner decision:** 2026-10-07: Approved as the next capability's design target (ADR-016): Scoped Approvals bound to task ID, step ID, tool, argument hash and policy context; any change to the action invalidates the approval. Not implemented.
 
 ---
 
@@ -362,8 +362,8 @@ Each idea must include:
 - **Potential risks:** See the review.
 - **Estimated complexity:** S
 - **Suggested implementation phase:** unassigned (before Phase 4)
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** APPROVED in principle (not implemented)
+- **Owner decision:** 2026-10-07: Approved in principle as GENERAL data/argument provenance (user, static task definition, model output, tool output, memory, another agent, external/MCP), not limited to `$fromStep`. Conservative initial policy. Not implemented (ADR-016).
 
 ---
 
@@ -383,8 +383,8 @@ Each idea must include:
 - **Potential risks:** See the review.
 - **Estimated complexity:** S
 - **Suggested implementation phase:** unassigned (before Phase 4 / approvals)
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** APPROVED in principle (not implemented)
+- **Owner decision:** 2026-10-07: Approved in principle as an audit/security feature. It must answer: what ran, under which policy, at which autonomy, at which risk, with which human approval, and with which actual arguments. Not implemented (ADR-016).
 
 ---
 
@@ -404,8 +404,8 @@ Each idea must include:
 - **Potential risks:** See the review.
 - **Estimated complexity:** S
 - **Suggested implementation phase:** unassigned (before authenticated MCP servers (IDEA-006))
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** DEFERRED
+- **Owner decision:** 2026-10-07: Deferred. Credentials should ideally never enter task state or model context; redaction is defense in depth, not the primary boundary (ADR-016).
 
 ---
 
@@ -425,8 +425,8 @@ Each idea must include:
 - **Potential risks:** See the review.
 - **Estimated complexity:** S
 - **Suggested implementation phase:** unassigned (before MCP config / gateway)
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** APPROVED (future requirement; not implemented)
+- **Owner decision:** 2026-10-07: Approved. A shared setup / single composition root is required before MCP configuration (IDEA-006) or any Gateway/API (ADR-016).
 
 ---
 
@@ -446,8 +446,8 @@ Each idea must include:
 - **Potential risks:** See the review.
 - **Estimated complexity:** S
 - **Suggested implementation phase:** unassigned (before Phase 4)
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** IMPLEMENTED (Phase 2.1)
+- **Owner decision:** 2026-10-07: Approved for Phase 2.1 and implemented (ADR-015 P5).
 
 ---
 
@@ -467,5 +467,5 @@ Each idea must include:
 - **Potential risks:** See the review.
 - **Estimated complexity:** S
 - **Suggested implementation phase:** unassigned (with Phase 2.1)
-- **Status:** PROPOSED
-- **Owner decision:**
+- **Status:** IMPLEMENTED (Phase 2.1)
+- **Owner decision:** 2026-10-07: Approved for Phase 2.1 and implemented as marking plus status display; consuming a simulated output is marked, not refused (ADR-015 P6).

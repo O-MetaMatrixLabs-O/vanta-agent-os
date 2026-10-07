@@ -100,6 +100,8 @@ npm run vanta -- task pause <id>      # cooperative pause at the next step bound
 ```
 
 - Ctrl-C cancels a running task. If a step on a tool that is not explicitly idempotent was in flight, the task becomes **BLOCKED** with `outcomeUnknown=true`. It is never retried or re-run, and human resolution is not yet supported (IDEA-009).
+- Dry-run (`VANTA_DRY_RUN=true`, the default) simulates allowed tools with risk > 0. `task status` marks such tasks `[SIMULATED: contains dry-run steps that were NOT executed]`, marks the steps `SIMULATED (dry-run; not executed)`, and marks steps that consumed their output `input-from-simulated-step`.
+- After a crash mid-write, the next `task resume` trims the unfinished last log line (recorded as `log_tail_repaired`) and continues. Corruption in the middle of a log is refused.
 - Exit codes: COMPLETED 0, FAILED 1, AWAITING_APPROVAL 3, BLOCKED 4, PAUSED 5, CANCELLED 130. `task pause`: 0 requested/applied/no-op, 4 if recovery found BLOCKED, 6 invalid state. Any command: 7 if the lock is held by a live or unverifiable owner.
 - Limits: `VANTA_TASK_MAX_ATTEMPTS_PER_STEP` (2), `VANTA_TASK_MAX_ATTEMPTS` (10), `VANTA_TASK_MAX_TOOL_CALLS` (10), `VANTA_TASK_MAX_DURATION_MS` (600000), `VANTA_TASK_MAX_STEPS` (20). See `.env.example`.
 - `task pause <id>` is cooperative. If the task is running in another process, a pause *request* is persisted and applied at that process's next step boundary; an in-flight tool is never interrupted. If the owner has crashed, the task is recovered directly to PAUSED, or to BLOCKED if a dispatched non-idempotent step's outcome is unknown. CREATED, AWAITING_APPROVAL, BLOCKED and finished tasks are rejected (exit 6). Resume with `task resume <id>`.

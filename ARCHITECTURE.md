@@ -187,6 +187,11 @@ Divergences from the conceptual diagram in Phase 1: there is no Gateway layer ye
 - `src/tasks/engine.ts`: `TaskEngine` with `create`, `start`, `resume`, `pause`, `cancel`, `get`, `list`. It depends only on narrow interfaces: `TaskToolInvoker` (orchestrator `invoke` + `authorize`), `ToolMetadataLookup` (reads `idempotent`), and `ModelStepRunner` (`VantaRuntime.runTurn` with `toolsEnabled: false`).
 - Per tool attempt: `authorize` pre-check (current policy, no execution) → intent event → `orchestrator.invoke` (permission → validate → execute, with the caller's `signal`) → result event. The engine reads permission decisions but never constructs them; the architecture test enforces this.
 - `src/cli-task.ts` + `src/cli.ts`: the composition root for `task run | status | resume | pause`.
+- **Phase 2.1 (ADR-015):**
+  - The lock owner trims an unfinished final event-log line on acquire and records `log_tail_repaired`. Short writes are errors.
+  - Model-step logs carry `taskId`/`stepId`/`attempt` (`TurnOptions.logContext`).
+  - Dry-run steps are marked `simulated` on the task and step.
+- **Direction (ADR-016, not implemented):** Risk, Autonomy, Approval and Provenance are separate concepts. Scoped Approvals are the next capability. A shared composition root (P4) comes before MCP config or a Gateway.
 - `src/tasks/lock.ts`: the lock owner record, staleness assessment (injectable `LockEnvironment`), race-checked reclaim, and owner-only release.
 - **'Sent' checkpoint invariant:** the checkpoint must be durably persisted before the external request is initiated. If it cannot be durably persisted, the external request MUST NOT be sent (ADR-014 A1).
 - **Dispatch point:** `ToolInvocationRequest.onDispatch`, `ToolExecutor.reportsDispatch` and `ToolInvocationResult.dispatched`. The engine writes `step_dispatched` before the request is sent, so recovery can tell intent-only from dispatched.

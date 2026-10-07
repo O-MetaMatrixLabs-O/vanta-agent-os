@@ -8,6 +8,18 @@ once releases begin.
 
 ## [Unreleased]
 
+### Phase 2.1 — Task Engine hardening (ADR-015, 2026-10-07)
+
+- **C1:** crash-safe event-log tail repair under the lock (`log_tail_repaired`); `ShortWriteError` for short writes; mid-log corruption still fatal.
+- **C2:** stale phase wording fixed; the CLI and orchestrator messages say that changing autonomy is configuration, not approval.
+- **P5:** `TurnOptions.logContext`; model-step logs carry `taskId`/`stepId`/`attempt`.
+- **P6:** `simulated` / `usedSimulatedInput` markers on steps and tasks, shown in `task status`.
+- **Docs:**
+  - ADR-015 (Phase 2.1) and ADR-016 (direction: scoped approvals, provenance, audit; accepted in principle, not implemented).
+  - ROADMAP conceptual sequence.
+  - IDEA statuses per owner decisions: 008, 016, 017, 019 APPROVED; 018 DEFERRED; 020, 021 IMPLEMENTED.
+- **Tests:** 9 new; 127 passed, 2 skipped.
+
 ### Docs — post-Phase-2 architecture review (2026-10-07)
 
 - Added `docs/reviews/2026-10-07-post-phase-2-review.md`: grade B+; corrective items C1 (torn-tail append corruption) and C2 (docs drift); PROPOSED P1–P6.
