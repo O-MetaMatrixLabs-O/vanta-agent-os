@@ -13,6 +13,12 @@ export interface ToolDefinition {
   parameters: JsonValue;
   /** Locally assigned risk level (never taken from the tool server's hints). */
   riskLevel: RiskLevel;
+  /**
+   * True only when a local config explicitly classified this tool. Unclassified
+   * tools carry riskLevel 4 as a placeholder and are always denied (ADR-012).
+   * Defaults to true for natively registered tools when omitted.
+   */
+  riskClassified?: boolean;
   /** Source: native built-in or MCP server. */
   source: "native" | "mcp";
   /** MCP server id (source=mcp). */

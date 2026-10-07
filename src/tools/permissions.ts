@@ -1,9 +1,13 @@
 /**
- * Permission Engine — owns authorization (ADR-005, ADR-012).
+ * Permission Engine — the authoritative authorization boundary (ADR-005, ADR-012 rev. 2026-10-07).
  *
  * Deliberately independent: imports only core primitive types. It knows
- * nothing about models, providers, MCP, or how tools execute. The model's
+ * nothing about models, providers, MCP, or how tools execute. A model's
  * request is an input to be judged, never a grant.
+ *
+ * Risk level (what a tool can do) and autonomy level (how much may run
+ * without a human) are SEPARATE concepts. Risk LEVEL 0 never implies
+ * authorization on its own.
  */
 
 import { isRiskLevel, type AutonomyLevel, type RiskLevel } from "../core/types.js";
@@ -12,16 +16,26 @@ export type PermissionDecisionKind = "allow" | "deny" | "require_approval";
 
 /** Which rule produced the decision (stable strings for logs/tests). */
 export type PermissionRule =
+  | "unknown_tool"
   | "denylist"
   | "not_in_allowlist"
-  | "invalid_risk_level"
+  | "unclassified_tool"
+  | "manual_confirmation_required"
   | "risk_within_autonomy"
   | "risk_exceeds_autonomy";
 
 export interface PermissionRequest {
   toolName: string;
-  riskLevel: RiskLevel;
-  /** Who proposed the call — informational only; never grants anything. */
+  /** False when the tool is not in the registry. Unknown tools are always denied. */
+  registered: boolean;
+  /**
+   * Locally assigned risk. Must be present AND `riskClassified` true for a tool
+   * to ever be allowed.
+   */
+  riskLevel?: RiskLevel;
+  /** True only if a local config explicitly classified this tool's risk. */
+  riskClassified: boolean;
+  /** Who proposed the call. Informational only; never grants anything. */
   requestedBy: "model" | "user" | "system";
   dryRun: boolean;
   sessionId?: string;
@@ -48,13 +62,15 @@ export interface PermissionPolicy {
 }
 
 /**
- * Deterministic policy, evaluated in order:
- *   1. denylist            → deny
- *   2. allowlist (if set)  → deny when tool not listed
- *   3. invalid risk level  → deny (fail closed)
- *   4. risk <= autonomy    → allow
- *   5. otherwise           → require_approval (no approval channel in Phase 1)
- * Dry-run does NOT bypass policy.
+ * Deterministic policy, first match wins:
+ *   1. not in registry                 → deny (unknown_tool)
+ *   2. on denylist                     → deny
+ *   3. allowlist set and tool absent   → deny
+ *   4. risk not locally classified     → deny (unclassified_tool), at EVERY autonomy level
+ *   5. autonomy 0                      → require_approval (manual confirmation for every call)
+ *   6. risk <= autonomy (autonomy ≥1)  → allow
+ *   7. risk >  autonomy                → deny (no approval path for these in Phase 1)
+ * Dry-run never bypasses policy.
  */
 export class PolicyPermissionEngine implements PermissionEngine {
   private readonly allow?: ReadonlySet<string>;
@@ -73,14 +89,29 @@ export class PolicyPermissionEngine implements PermissionEngine {
     const { toolName, riskLevel } = request;
     const autonomy = this.policy.autonomyLevel;
 
+    if (!request.registered) {
+      return { kind: "deny", rule: "unknown_tool", reason: `tool "${toolName}" is not registered` };
+    }
     if (this.deny.has(toolName)) {
       return { kind: "deny", rule: "denylist", reason: `tool "${toolName}" is on the denylist` };
     }
     if (this.allow && !this.allow.has(toolName)) {
       return { kind: "deny", rule: "not_in_allowlist", reason: `tool "${toolName}" is not on the allowlist` };
     }
-    if (!isRiskLevel(riskLevel)) {
-      return { kind: "deny", rule: "invalid_risk_level", reason: `tool "${toolName}" has no valid risk level` };
+    if (!request.riskClassified || !isRiskLevel(riskLevel)) {
+      return {
+        kind: "deny",
+        rule: "unclassified_tool",
+        reason: `tool "${toolName}" has no local risk classification; unclassified tools are always denied`,
+      };
+    }
+    if (autonomy === 0) {
+      return {
+        kind: "require_approval",
+        rule: "manual_confirmation_required",
+        reason: `autonomy level 0 requires manual confirmation for every tool call (tool risk ${riskLevel})`,
+        approverHint: "owner",
+      };
     }
     if (riskLevel <= autonomy) {
       return {
@@ -90,10 +121,9 @@ export class PolicyPermissionEngine implements PermissionEngine {
       };
     }
     return {
-      kind: "require_approval",
+      kind: "deny",
       rule: "risk_exceeds_autonomy",
-      reason: `risk level ${riskLevel} exceeds autonomy level ${autonomy}; human approval required`,
-      approverHint: "owner",
+      reason: `risk level ${riskLevel} exceeds autonomy level ${autonomy}`,
     };
   }
 }

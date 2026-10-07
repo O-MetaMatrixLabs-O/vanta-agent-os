@@ -14,7 +14,10 @@ import { silentLogger, type Logger } from "../observability/logger.js";
 import type { ToolExecutionOutput, ToolExecutor } from "../tools/orchestrator.js";
 import type { ToolDefinition, ToolRegistry } from "../tools/registry.js";
 
-/** Risk assigned to MCP tools that the local config does not classify (fail closed). */
+/**
+ * Placeholder risk for MCP tools the local config does not classify. Such tools
+ * are also marked `riskClassified: false` and are denied at every autonomy level.
+ */
 export const DEFAULT_UNCLASSIFIED_MCP_RISK: RiskLevel = 4;
 
 export type McpTransportConfig =
@@ -117,6 +120,7 @@ export class SdkMcpGateway implements McpGateway, ToolExecutor {
           description: t.description ?? "",
           parameters: t.inputSchema as JsonValue,
           riskLevel: config.toolRisk?.[t.name] ?? defaultRisk,
+          riskClassified: config.toolRisk?.[t.name] !== undefined,
           source: "mcp",
           mcpServerId: serverId,
           mcpToolName: t.name,
@@ -133,7 +137,10 @@ export class SdkMcpGateway implements McpGateway, ToolExecutor {
     const tools = await this.listTools(serverId);
     for (const t of tools) registry.register(t);
     this.logger.info("mcp.tools_registered", {
-      fields: { serverId, tools: tools.map((t) => ({ name: t.name, risk: t.riskLevel })) },
+      fields: {
+        serverId,
+        tools: tools.map((t) => ({ name: t.name, risk: t.riskLevel, classified: t.riskClassified ?? false })),
+      },
     });
     return tools;
   }

@@ -1,10 +1,11 @@
 /**
  * Tool Orchestrator — the only path from a proposed tool call to execution.
  *
- *   lookup → validate args (JSON Schema) → Permission Engine → execute with
+ *   lookup → Permission Engine → validate args (JSON Schema) → execute with
  *   timeout → normalize result
  *
- * Every outcome (unknown tool, invalid args, denial, approval required,
+ * Pipeline (ADR-012 rev.): permission → validate → execute. Every outcome
+ * (unknown tool → denied, invalid args, denial, approval required,
  * thrown error, MCP isError, timeout) is a structured `ToolInvocationResult`.
  * The orchestrator never throws for tool-level problems.
  */
@@ -35,7 +36,6 @@ export type ToolResultStatus =
   | "denied"
   | "approval_required"
   | "invalid_arguments"
-  | "unknown_tool"
   | "dry_run_simulated"
   | "skipped";
 
@@ -51,6 +51,8 @@ export interface ToolInvocationResult {
   error?: string;
   validationErrors?: string[];
   permission?: PermissionDecision;
+  /** Task-state equivalent for approval_required results (Phase 3 Task Manager). */
+  taskState?: "AWAITING_APPROVAL";
   /** True if the executor was actually invoked. */
   executed: boolean;
   dryRun: boolean;
@@ -117,43 +119,46 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
       return result;
     };
 
+    // 1. Authorization FIRST (ADR-012): the Permission Engine judges every
+    //    request, including unknown tool names, before anything else happens.
     const tool = this.options.registry.get(request.toolName);
-    if (!tool) {
-      return finish({ ok: false, status: "unknown_tool", executed: false, error: `unknown tool: ${request.toolName}` });
-    }
-
-    const validation = this.validator.validate(tool, request.args);
-    if (!validation.ok) {
-      return finish({
-        ok: false,
-        status: "invalid_arguments",
-        executed: false,
-        error: "arguments failed schema validation",
-        validationErrors: validation.errors,
-      });
-    }
-    const args = request.args as Record<string, JsonValue>;
-
     const permission = await this.options.permissions.evaluate({
-      toolName: tool.name,
-      riskLevel: tool.riskLevel,
+      toolName: request.toolName,
+      registered: tool !== undefined,
+      riskLevel: tool?.riskLevel,
+      riskClassified: tool ? (tool.riskClassified ?? tool.source === "native") : false,
       requestedBy: request.requestedBy ?? "model",
       dryRun: this.dryRun,
       sessionId: request.sessionId,
     });
 
-    if (permission.kind === "deny") {
+    if (permission.kind === "deny" || !tool) {
       return finish({ ok: false, status: "denied", executed: false, permission, error: permission.reason });
     }
     if (permission.kind === "require_approval") {
       return finish({
         ok: false,
         status: "approval_required",
+        taskState: "AWAITING_APPROVAL",
         executed: false,
         permission,
-        error: `${permission.reason} (no approval channel in Phase 1; not executed)`,
+        error: `${permission.reason}. No interactive approval in Phase 1 (see IDEA-005); not executed.`,
       });
     }
+
+    // 2. Argument validation (only for authorized calls).
+    const validation = this.validator.validate(tool, request.args);
+    if (!validation.ok) {
+      return finish({
+        ok: false,
+        status: "invalid_arguments",
+        executed: false,
+        permission,
+        error: "arguments failed schema validation",
+        validationErrors: validation.errors,
+      });
+    }
+    const args = request.args as Record<string, JsonValue>;
 
     if (this.dryRun && tool.riskLevel > 0) {
       return finish({

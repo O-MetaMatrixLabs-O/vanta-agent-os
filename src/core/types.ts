@@ -26,15 +26,11 @@ export type JsonObject = { [key: string]: JsonValue };
 export type RiskLevel = 0 | 1 | 2 | 3 | 4;
 
 /**
- * Autonomy level (see ADR-012). A tool is auto-allowed when its
- * riskLevel <= autonomyLevel (and allow/deny lists permit it).
- * LEVEL 0 = auto-allow read-only (risk 0) only — default
- * LEVEL 1 = + local non-destructive writes
- * LEVEL 2 = + destructive local
- * LEVEL 3 = + external network
- * LEVEL 4 = everything (not recommended)
- * Anything above the ceiling requires human approval (no approval channel in
- * Phase 1, so it is simply not executed).
+ * Autonomy level (ADR-012, revised 2026-10-07). Separate from risk level.
+ * LEVEL 0 = manual confirmation for EVERY tool call, regardless of risk (default)
+ * LEVEL N ≥ 1 = auto-allow classified tools with risk ≤ N (allow/deny lists
+ *               still apply); risk > N is denied
+ * Unknown or unclassified tools are denied at every level.
  */
 export type AutonomyLevel = 0 | 1 | 2 | 3 | 4;
 

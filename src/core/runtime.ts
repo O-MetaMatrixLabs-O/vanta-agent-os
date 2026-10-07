@@ -181,6 +181,7 @@ export function toolResultForModel(r: ToolInvocationResult): Record<string, unkn
   if (r.error !== undefined) out.error = r.error;
   if (r.validationErrors) out.validationErrors = r.validationErrors;
   if (r.permission && r.permission.kind !== "allow") out.permissionReason = r.permission.reason;
+  if (r.taskState) out.taskState = r.taskState;
   return out;
 }
 

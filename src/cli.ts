@@ -2,7 +2,8 @@
 /**
  * Thin CLI / composition root for Phase 1.
  *
- *   npm run vanta -- "What time is it in Tokyo?"
+ *   npm run vanta -- "What time is it in Tokyo?"          # autonomy 0: get_time → APPROVAL_REQUIRED
+ *   VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "What time is it in Tokyo?"   # explicit elevation: get_time runs
  *   npm run vanta -- --no-tools "Say hello"
  *
  * This is the ONLY place that picks concrete implementations (Ollama, the
@@ -98,6 +99,15 @@ async function main(): Promise<number> {
     if (result.toolCalls.length > 0) {
       const summary = result.toolCalls.map((t) => `${t.toolName}=${t.status}`).join(", ");
       process.stderr.write(`[vanta] tools: ${summary}\n`);
+    }
+    const needsApproval = result.toolCalls.filter((t) => t.status === "approval_required");
+    if (needsApproval.length > 0) {
+      process.stderr.write(
+        `[vanta] APPROVAL REQUIRED: ${needsApproval.map((t) => t.toolName).join(", ")} was NOT executed. ` +
+          `Autonomy level ${config.autonomyLevel} requires manual confirmation for every tool call, and Phase 1 ` +
+          `has no interactive approval (IDEA-005). To allow risk-0 tools explicitly for this run: ` +
+          `VANTA_AUTONOMY_LEVEL=1 npm run vanta -- "..."\n`,
+      );
     }
     return 0;
   } catch (err) {

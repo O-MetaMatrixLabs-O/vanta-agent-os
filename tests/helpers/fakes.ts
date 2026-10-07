@@ -60,6 +60,7 @@ export function createHarness(opts: {
   const logger = createLogger({ level: "debug", sink });
   const registry = new InMemoryToolRegistry();
   const gateway = new SdkMcpGateway(logger);
+  // Default mirrors production: autonomy 0 (manual confirmation for every call).
   const permissions = new PolicyPermissionEngine({ autonomyLevel: 0, ...opts.policy });
   const orchestrator = new DefaultToolOrchestrator({
     registry,

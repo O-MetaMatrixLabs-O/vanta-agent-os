@@ -25,7 +25,7 @@ describe.skipIf(!live)("live Ollama (opt-in)", () => {
   }, 300_000);
 
   it("can use get_time via MCP", async () => {
-    const h = createHarness({ timeoutMs: 10_000 });
+    const h = createHarness({ timeoutMs: 10_000, policy: { autonomyLevel: 1 } }); // explicit elevation (test-only)
     const sc = timeServerStdioConfig();
     await h.gateway.connect(sc);
     await h.gateway.registerTools(sc.id, h.registry);

@@ -6,6 +6,13 @@ import type { ToolExecutor } from "../src/tools/orchestrator.js";
 import { createFaultyServer } from "./fixtures/faulty-server.js";
 import { connectInMemory, createHarness, ScriptedModelProvider, type Harness } from "./helpers/fakes.js";
 
+/**
+ * TEST-ONLY explicit elevation. Production default is autonomy 0 (every tool
+ * call needs manual confirmation). Tests that need a tool to actually run set
+ * autonomy 1 here, which permits classified risk-0/1 tools (ADR-012).
+ */
+const ELEVATED = { policy: { autonomyLevel: 1 as const } };
+
 const call = (name: string, args: unknown, id = "c1") => ({ id, name, arguments: args as never });
 
 async function withTimeServer(h: Harness) {
@@ -31,7 +38,7 @@ describe("Phase 1 runtime + tools", () => {
   });
 
   it("[3] authorized tool execution: model selects get_time → executes → result fed back → final answer", async () => {
-    h = createHarness();
+    h = createHarness(ELEVATED); // explicit elevation (test-only)
     await withTimeServer(h);
     const model = new ScriptedModelProvider([
       { content: "", toolCalls: [call(GET_TIME_TOOL, { timezone: "UTC" })] },
@@ -65,7 +72,7 @@ describe("Phase 1 runtime + tools", () => {
   });
 
   it("[3b] full slice through OllamaProvider wire format (mocked fetch)", async () => {
-    h = createHarness();
+    h = createHarness(ELEVATED); // explicit elevation (test-only)
     await withTimeServer(h);
     const replies = [
       { message: { role: "assistant", content: "", tool_calls: [{ function: { name: GET_TIME_TOOL, arguments: { timezone: "Asia/Tokyo" } } }] }, done: true },
@@ -83,7 +90,7 @@ describe("Phase 1 runtime + tools", () => {
   });
 
   it("[4] denied tool: not on allowlist → NOT executed, reason recorded and returned to the model", async () => {
-    h = createHarness({ policy: { allowlist: ["some_other_tool"] } });
+    h = createHarness({ policy: { autonomyLevel: 1, allowlist: ["some_other_tool"] } }); // elevated, yet allowlist denies
     await withTimeServer(h);
     const execSpy = vi.spyOn(h.gateway, "execute");
     const model = new ScriptedModelProvider([
@@ -101,8 +108,8 @@ describe("Phase 1 runtime + tools", () => {
     expect(h.logs.find((l) => l.event === "tool.invocation")).toMatchObject({ level: "warn", permissionDecision: "deny" });
   });
 
-  it("[4b] risk above autonomy (LEVEL 4 unclassified tool at autonomy 0) → approval_required, NOT executed", async () => {
-    h = createHarness();
+  it("[4b] unclassified MCP tool → DENIED (unclassified_tool), NOT executed", async () => {
+    h = createHarness(ELEVATED);
     await connectInMemory(h.gateway, "faulty", createFaultyServer(), {}); // unclassified → LEVEL 4
     await h.gateway.registerTools("faulty", h.registry);
     const execSpy = vi.spyOn(h.gateway, "execute");
@@ -113,10 +120,10 @@ describe("Phase 1 runtime + tools", () => {
     const runtime = new VantaRuntime({ model, registry: h.registry, orchestrator: h.orchestrator });
     const res = await runtime.runTurn("write a file");
     expect(execSpy).not.toHaveBeenCalled();
-    expect(res.toolCalls[0]).toMatchObject({ status: "approval_required", executed: false, permission: { rule: "risk_exceeds_autonomy" } });
+    expect(res.toolCalls[0]).toMatchObject({ status: "denied", executed: false, permission: { rule: "unclassified_tool" } });
   });
 
-  it("[4c] model cannot self-authorize: unknown tool name is rejected without execution", async () => {
+  it("[4c] model cannot self-authorize: unknown tool name is DENIED without execution", async () => {
     h = createHarness();
     await withTimeServer(h);
     const execSpy = vi.spyOn(h.gateway, "execute");
@@ -126,11 +133,11 @@ describe("Phase 1 runtime + tools", () => {
     ]);
     const res = await new VantaRuntime({ model, registry: h.registry, orchestrator: h.orchestrator }).runTurn("x");
     expect(execSpy).not.toHaveBeenCalled();
-    expect(res.toolCalls[0]!.status).toBe("unknown_tool");
+    expect(res.toolCalls[0]).toMatchObject({ status: "denied", permission: { rule: "unknown_tool" } });
   });
 
   it("[5] malformed tool arguments → schema validation fails, tool NOT executed, structured error", async () => {
-    h = createHarness();
+    h = createHarness(ELEVATED); // explicit elevation (test-only)
     await withTimeServer(h);
     const execSpy = vi.spyOn(h.gateway, "execute");
     const model = new ScriptedModelProvider([
@@ -153,7 +160,7 @@ describe("Phase 1 runtime + tools", () => {
 
   describe("[6] tool failure handling", () => {
     it("MCP isError (invalid timezone) → tool_error, runtime still answers", async () => {
-      h = createHarness();
+      h = createHarness(ELEVATED); // explicit elevation (test-only)
       await withTimeServer(h);
       const model = new ScriptedModelProvider([
         { content: "", toolCalls: [call(GET_TIME_TOOL, { timezone: "Not/A_Zone" })] },
@@ -166,7 +173,7 @@ describe("Phase 1 runtime + tools", () => {
     });
 
     it("tool handler throws inside MCP server → tool_error, no crash", async () => {
-      h = createHarness();
+      h = createHarness(ELEVATED); // explicit elevation (test-only)
       await connectInMemory(h.gateway, "faulty", createFaultyServer(), { explode: 0, slow: 0 });
       await h.gateway.registerTools("faulty", h.registry);
       const model = new ScriptedModelProvider([{ content: "", toolCalls: [call("explode", {})] }, { content: "It failed." }]);
@@ -178,7 +185,7 @@ describe("Phase 1 runtime + tools", () => {
 
     it("executor throws (native) → tool_error, no crash", async () => {
       const throwing: ToolExecutor = { execute: async () => { throw new Error("native exploded"); } };
-      h = createHarness({ native: throwing });
+      h = createHarness({ ...ELEVATED, native: throwing }); // explicit elevation (test-only)
       h.registry.register({ name: "native_ro", description: "x", parameters: { type: "object" }, riskLevel: 0, source: "native" });
       const model = new ScriptedModelProvider([{ content: "", toolCalls: [call("native_ro", {})] }, { content: "done" }]);
       const res = await new VantaRuntime({ model, registry: h.registry, orchestrator: h.orchestrator }).runTurn("x");
@@ -187,7 +194,7 @@ describe("Phase 1 runtime + tools", () => {
     });
 
     it("timeout → status timeout, runtime answers", async () => {
-      h = createHarness({ timeoutMs: 100 });
+      h = createHarness({ ...ELEVATED, timeoutMs: 100 }); // explicit elevation (test-only)
       await connectInMemory(h.gateway, "faulty", createFaultyServer(), { slow: 0 });
       await h.gateway.registerTools("faulty", h.registry);
       const model = new ScriptedModelProvider([{ content: "", toolCalls: [call("slow", { ms: 3_000 })] }, { content: "" }]);
@@ -200,7 +207,7 @@ describe("Phase 1 runtime + tools", () => {
   });
 
   it("enforces the hard cap: at most 3 tool calls per turn, extras skipped, max 2 model calls", async () => {
-    h = createHarness();
+    h = createHarness(ELEVATED); // explicit elevation (test-only)
     await withTimeServer(h);
     const execSpy = vi.spyOn(h.gateway, "execute");
     const calls = [0, 1, 2, 3, 4].map((i) => call(GET_TIME_TOOL, { timezone: "UTC" }, `c${i}`));
@@ -217,7 +224,7 @@ describe("Phase 1 runtime + tools", () => {
   });
 
   it("dry-run simulates risk>0 tools but still executes LEVEL 0 read-only tools", async () => {
-    h = createHarness({ dryRun: true, policy: { autonomyLevel: 1 } });
+    h = createHarness({ dryRun: true, policy: { autonomyLevel: 1 } }); // explicit elevation (test-only)
     await withTimeServer(h);
     await connectInMemory(h.gateway, "faulty", createFaultyServer(), { write_file: 1 });
     await h.gateway.registerTools("faulty", h.registry);
