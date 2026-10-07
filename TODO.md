@@ -27,6 +27,7 @@
 - [x] Owner decisions D1–D10 recorded (ADR-014, DECISIONS, ROADMAP)
 - [x] Task store + state machine + engine + CLI (`task run | status | resume`)
 - [x] Expanded test matrix T1–T29 + limit tests
+- [x] Review changes: `task pause`, stale-lock recovery, dispatch-aware outcomeUnknown (ADR-014 addendum)
 - [ ] PR to `main` (supersedes PR #2); owner merges
 - [ ] Owner run on the Pi 5 against real Ollama
 

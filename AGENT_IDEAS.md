@@ -280,3 +280,66 @@ Each idea must include:
 - **Suggested implementation phase:** unassigned (post-Phase 2; was "3" before the 2026-10-07 renumbering)
 - **Status:** PROPOSED
 - **Owner decision:**
+
+---
+
+## IDEA-013
+
+- **ID:** IDEA-013
+- **Date:** 2026-10-07
+- **Title:** Mid-operation interruption (pause inside a long step)
+- **Category:** tasks
+- **Problem:** Phase 2 pause only takes effect at step boundaries. A long tool call cannot be paused, only cancelled, and cancelling a dispatched non-idempotent call makes the task BLOCKED.
+- **Proposed capability:** Tools that declare a resumable or checkpointable protocol (e.g. MCP progress plus a resume token) could be suspended mid-call without an unknown outcome.
+- **Why useful:** Long-running jobs on constrained hardware.
+- **Architecture impact:** A tool capability declaration, orchestrator support, and new step events.
+- **Security implications:** Must never turn an interruption into an unknown outcome silently. Fall back to boundary-only pause.
+- **Resource implications:** Low.
+- **Dependencies:** ADR-014; MCP protocol support.
+- **Potential risks:** Few tools support it; the semantics are easy to get wrong.
+- **Estimated complexity:** M–L
+- **Suggested implementation phase:** unassigned (post-Phase 2)
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-014
+
+- **ID:** IDEA-014
+- **Date:** 2026-10-07
+- **Title:** Per-tool "error may imply partial effect" declaration
+- **Category:** tools / tasks
+- **Problem:** An MCP `isError` response is treated as a known failure. Some tools could fail after a partial side effect.
+- **Proposed capability:** A local config flag that classifies `isError` from a given tool as `outcomeUnknown` (→ BLOCKED).
+- **Why useful:** More precise handling for tools with partial effects.
+- **Architecture impact:** Tool metadata and the engine's classification.
+- **Security implications:** Conservative direction only; it can only make outcomes *more* cautious.
+- **Resource implications:** None.
+- **Dependencies:** ADR-014 addendum A1.
+- **Potential risks:** Over-blocking.
+- **Estimated complexity:** S
+- **Suggested implementation phase:** unassigned (post-Phase 2)
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-015
+
+- **ID:** IDEA-015
+- **Date:** 2026-10-07
+- **Title:** Lease-based task locks for multi-host or shared storage
+- **Category:** tasks / devices
+- **Problem:** Lock staleness can only be proven on the same host. Locks from other hosts are always refused and need manual recovery.
+- **Proposed capability:** Heartbeat-renewed leases with fencing tokens on every event append.
+- **Why useful:** A future multi-device setup (Phase 9).
+- **Architecture impact:** Store and engine (fencing).
+- **Security implications:** Clock skew and split-brain must not cause double execution. Fencing is mandatory.
+- **Resource implications:** Periodic writes.
+- **Dependencies:** ADR-014 addendum A3.
+- **Potential risks:** Complexity; false takeovers.
+- **Estimated complexity:** M
+- **Suggested implementation phase:** unassigned (Phase 9 candidate)
+- **Status:** PROPOSED
+- **Owner decision:**

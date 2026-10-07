@@ -8,6 +8,13 @@ once releases begin.
 
 ## [Unreleased]
 
+### Added — Phase 2 review changes (ADR-014 addendum, 2026-10-07)
+
+- `task pause <id>`: cooperative and cross-process (a `control/pause-request` file, consumed at step boundaries). It never aborts an in-flight step. A crashed owner's task is recovered directly.
+- Safe stale-lock recovery (`src/tasks/lock.ts`). The lock records the owner's pid, hostname, start time and ownerId; it is reclaimed only when provably stale, with a race-checked reclaim and a `lock_reclaimed` audit event. Locks are released only by their owner, including on exit and SIGTERM.
+- Dispatch-aware `outcomeUnknown`: `onDispatch`, `reportsDispatch`, `dispatched`, and the `step_dispatched` checkpoint. Pre-dispatch failures are now known failures. Recovery distinguishes intent-only from dispatched.
+- Tests: 26 new; 118 passed, 2 skipped.
+
 ### Added — Phase 2 Task Engine (ADR-014, 2026-10-07)
 
 - `src/tasks/`: pure state machine and reducer (`types.ts`), JSONL event log + atomic snapshot + O_EXCL lock store (`store.ts`), injectable clock (`clock.ts`), and the engine (`engine.ts`). Steps run sequentially. A tool step goes via the ToolOrchestrator only; a model step is one call with tools disabled. Includes the `$fromStep` output reference, configurable limits, retry with backoff for explicitly idempotent steps, cooperative cancel and pause, and crash recovery without auto-resume.

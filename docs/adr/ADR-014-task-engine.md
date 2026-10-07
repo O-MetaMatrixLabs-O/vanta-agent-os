@@ -535,3 +535,81 @@ Example task file (proposal):
 ## Open questions: resolved by owner decisions D1–D10 (2026-10-07)
 
 Q1 → D1. Q2 → D2 (resume only if the current policy permits; autonomy changes are not approvals). Q3 → D3. Q4 → D4. Q5 → D5 (BLOCKED, not CANCELLED). Q6 → D6 (explicit only). Q7 → D7. Q8 → D8.
+
+---
+
+## Addendum (2026-10-07): pause, stale-lock recovery, and the meaning of `outcomeUnknown`
+
+These are owner-requested changes from the review of PR #3. They are additive: D1–D10 and ADR-012 are unchanged.
+
+### A1. `outcomeUnknown` definition (normative)
+
+> `outcomeUnknown: true` means "The system cannot establish whether an external side effect occurred."
+
+Each tool attempt has an explicit **dispatch point**: the moment just before the external request is sent.
+
+- The orchestrator calls the request's `onDispatch` hook there. For the MCP gateway (`reportsDispatch = true`), that is after its pre-send checks (server connected, not already aborted) and immediately before `client.callTool`. For executors that do not report dispatch, the orchestrator conservatively marks the call dispatched right before `execute()`.
+- The engine writes a durable `step_dispatched` event inside that hook. If the write fails, the hook throws and the request is **not sent**.
+
+Outcome rules:
+
+| Situation | Dispatched? | Classification |
+|---|---|---|
+| unknown tool, denied, unclassified, risk > autonomy | no | known → FAILED (not retried) |
+| approval_required (autonomy 0) | no | known → AWAITING_APPROVAL |
+| invalid_arguments (schema checked before execution) | no | known → FAILED |
+| no executor / MCP server not connected / dispatch checkpoint failed / aborted before send | no | known, nothing sent → retry within limits, then FAILED |
+| cancel or pause before dispatch | no | known → CANCELLED (pause never aborts) |
+| MCP `isError` response | yes, and a response arrived | known tool failure → FAILED, not retried (see A1 note) |
+| success | yes | SUCCEEDED |
+| timeout after dispatch | yes | idempotent → retry; otherwise **unknown → BLOCKED** |
+| cancel or abort (incl. wall-clock budget) after dispatch | yes | idempotent → CANCELLED or FAILED(budget); otherwise **unknown → BLOCKED** |
+| transport drop or exception after dispatch with no response | yes | idempotent → retry; otherwise **unknown → BLOCKED** |
+| crash: intent recorded, no `step_dispatched` | no | recovery → step PENDING (attempt not counted), task PAUSED; resume re-checks permission and runs it |
+| crash: `step_dispatched` recorded, no result | yes | idempotent → PAUSED and re-run on resume; otherwise **BLOCKED + outcomeUnknown**, never re-executed |
+| older logs: intent without the `dispatched` field | treated as yes | conservative |
+
+**Note on `isError`:** the server answered and reported failure, so from the system's view the outcome is established. Phase 2 treats it as a known failure. It is not retried, because the server's own failure could still have had partial side effects, and retrying a non-idempotent tool would be unsafe. Its status is "FAILED with the tool's message", not "unknown". If a tool's error can mean a partial effect, that is the tool's contract to state; making this per-tool configurable is PROPOSED (IDEA-014).
+
+### A2. Pause (`task pause <id>`)
+
+Pause is **cooperative**: it takes effect at a step boundary after the current step's result has been recorded. It **never aborts an in-flight step**, so it can never create an unknown outcome.
+
+| Task state when `task pause` runs | Behavior | CLI exit |
+|---|---|---|
+| EXECUTING in this process | in-memory flag; applied at the next boundary | 0 |
+| EXECUTING, lock held by a live (or unverifiable) owner in another process | writes `tasks/<id>/control/pause-request` (atomic file write; **does not touch `events.jsonl`**, preserving single-writer). The owner checks it at each step boundary (and between retry attempts), records `pause_request_consumed` and `PAUSED (paused_by_request)`, then deletes the request | 0 ("requested") |
+| EXECUTING, no lock or a provably stale lock (owner crashed) | takes the lock (reclaiming if stale) and runs crash recovery directly: → PAUSED, or → BLOCKED if a dispatched non-idempotent step's outcome is unknown | 0 (PAUSED) / 4 (BLOCKED) |
+| PAUSED | no-op | 0 |
+| CREATED | rejected: not started (use `task run`/`resume`, or `cancel` in the API) | 6 |
+| AWAITING_APPROVAL | rejected: nothing is executing, and the task is already stopped awaiting a policy that permits the step. Pausing would add a second waiting state with no benefit | 6 |
+| BLOCKED / COMPLETED / FAILED / CANCELLED | rejected | 6 |
+
+Other details:
+- A pause request that is never consumed (the run finished first) is cleared at the start of the next run, and the CLI says only that the pause was *requested*.
+- Resume from PAUSED uses `task resume`, which re-checks permission on every attempt.
+- **Deferred:** true mid-operation interruption, i.e. pausing *inside* a long tool call (IDEA-013). Ctrl-C/SIGTERM in the running process is **cancel**, not pause, with the D5 semantics.
+
+### A3. Lock and stale-lock recovery
+
+`tasks/<id>/lock` is created with `O_EXCL` and contains `{ ownerId (random UUID), pid, hostname, startTime, createdAt }`. On Linux, `startTime` is field 22 of `/proc/<pid>/stat`, or `null` where that is unavailable.
+
+An existing lock is **stale only if** it parses, its hostname equals ours, and either:
+- `kill(pid, 0)` gives **ESRCH** (the process is gone), or
+- the pid is alive but both start times are known and **differ** (PID reuse).
+
+Every other case is treated as **active** and refused with a message naming the lock path and the manual recovery step: a different host, EPERM or any other unknown liveness, a live pid whose start time is unknown, or unreadable/legacy/partially written content. **Age never makes a lock stale.**
+
+Reclaim procedure:
+1. Atomically rename the stale lock aside.
+2. Verify the moved file's `ownerId` is the one judged stale. If not, another process won the race: put the file back with `link()`, which cannot overwrite, and refuse.
+3. Create a fresh lock with `O_EXCL`.
+
+The takeover is recorded as a `lock_reclaimed` event and a warning log. Locks are released only if the `ownerId` still matches: in `finally` after every operation, on process `exit`, and on SIGINT/SIGTERM (which cancel cooperatively, then exit normally).
+
+**Platform notes:**
+- **Linux (Pi 5):** full support.
+- **Android/Termux:** `/proc/<self>/stat` is normally readable. If `/proc/<pid>/stat` of another process is restricted, its start time is `null`: a dead pid (ESRCH) is still reclaimed, while a live pid is refused (PID reuse cannot be proven).
+- **macOS and other systems without `/proc`:** `startTime` is always `null`, so only ESRCH reclaims. A live pid, even a reused one, is refused. This is the safe failure direction.
+- **Manual recovery** when refused: confirm no process is using the task, delete the lock file, then run `task resume`.
+- Network filesystems shared between hosts are out of scope (the different-host check refuses); see IDEA-015.

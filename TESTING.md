@@ -84,7 +84,43 @@ All task tests are hermetic: temp data dir, `FakeClock`, scripted model, fake na
 | T28 BLOCKED cannot be cancelled or resumed | *T14 … ; T28 …* |
 | T29 limits from env, clamped, snapshotted at creation | *T29 …* |
 
-Totals after Phase 2: **92 passed, 2 skipped (live Ollama)**. Phase 1 was 51 passed, 2 skipped; 41 tests were added. The Phase 1 tests are unchanged except `smoke.test.ts`, whose phase indicator now reads 2.
+### Addendum tests (2026-10-07)
+
+| Case | Test |
+|---|---|
+| Pause request applied at a boundary; in-flight tool not aborted, its result recorded; PAUSED persisted; resume continues | `tasks/pause.test.ts` › *PAUSE-1* |
+| Pause of a non-running task (stale lock) → reclaim + direct PAUSED; no-op when already PAUSED | *PAUSE-2* |
+| Non-running task with a dispatched non-idempotent step → BLOCKED | *PAUSE-3* |
+| Invalid-state pause rejected (CREATED, AWAITING_APPROVAL, COMPLETED, BLOCKED) | *PAUSE-4* |
+| Leftover request does not pause the next run | *PAUSE-5* |
+| CLI exit codes (requested 0, invalid 6, locked 7) | *PAUSE-CLI* |
+| Active owner refused / dead pid reclaimed / PID reuse reclaimed | `tasks/lock.test.ts` › *LOCK-1*, *LOCK-2*, *LOCK-3* |
+| Different host refused / EPERM-unknown refused / age alone not stale / unknown start time refused / legacy content refused | *LOCK-4* … *LOCK-7* |
+| Release only own lock / two-reclaimer race / takeover audited / system probes | *LOCK-8* … *LOCK-11* |
+| invalid_arguments, denied, approval_required are known (not unknown) | `tasks/outcome.test.ts` › *OU-1*, *OU-2* |
+| Pre-dispatch MCP failure (server not connected) is known | *OU-3* |
+| Timeout after dispatch → BLOCKED + outcomeUnknown | *OU-4* |
+| Transport drop after the request was sent → BLOCKED + outcomeUnknown | *OU-5* |
+| MCP isError response → known FAILED | *OU-6* |
+| Crash after intent, before dispatch → recoverable | *OU-7* |
+| Crash after dispatch → BLOCKED, 0 re-executions | *OU-8* |
+| Dispatch checkpoint failure → tool never called | *OU-9* |
+
+Mutation checks (each change temporarily applied, then reverted), and the tests that failed:
+
+| Change | Failing tests |
+|---|---|
+| Classification ignores dispatch | OU-3, OU-9 |
+| Gateway stops reporting dispatch | OU-3 |
+| Recovery ignores dispatch | OU-7 |
+| Pause request ignored | PAUSE-1, PAUSE-CLI |
+| Unknown liveness treated as stale | LOCK-5 |
+| No hostname check | LOCK-4 |
+| No reclaim verification | LOCK-9 |
+
+Totals: **118 passed, 2 skipped (live Ollama)**, up from 92 + 2 before the addendum.
+
+Earlier Phase 2 totals: 92 passed, 2 skipped. Phase 1 was 51 passed, 2 skipped; 41 tests were added. The Phase 1 tests are unchanged except `smoke.test.ts`, whose phase indicator now reads 2.
 
 ## Phase 1 test map
 

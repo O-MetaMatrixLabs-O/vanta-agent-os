@@ -186,4 +186,7 @@ Divergences from the conceptual diagram in Phase 1: there is no Gateway layer ye
 - `src/tasks/clock.ts`: `systemClock` / `FakeClock`.
 - `src/tasks/engine.ts`: `TaskEngine` with `create`, `start`, `resume`, `pause`, `cancel`, `get`, `list`. It depends only on narrow interfaces: `TaskToolInvoker` (orchestrator `invoke` + `authorize`), `ToolMetadataLookup` (reads `idempotent`), and `ModelStepRunner` (`VantaRuntime.runTurn` with `toolsEnabled: false`).
 - Per tool attempt: `authorize` pre-check (current policy, no execution) → intent event → `orchestrator.invoke` (permission → validate → execute, with the caller's `signal`) → result event. The engine reads permission decisions but never constructs them; the architecture test enforces this.
-- `src/cli-task.ts` + `src/cli.ts`: the composition root for `task run | status | resume`.
+- `src/cli-task.ts` + `src/cli.ts`: the composition root for `task run | status | resume | pause`.
+- `src/tasks/lock.ts`: the lock owner record, staleness assessment (injectable `LockEnvironment`), race-checked reclaim, and owner-only release.
+- **Dispatch point:** `ToolInvocationRequest.onDispatch`, `ToolExecutor.reportsDispatch` and `ToolInvocationResult.dispatched`. The engine writes `step_dispatched` before the request is sent, so recovery can tell intent-only from dispatched.
+- **Cross-process pause:** `tasks/<id>/control/pause-request`, which is written by anyone and consumed only by the lock owner at step boundaries (ADR-014 addendum A2).

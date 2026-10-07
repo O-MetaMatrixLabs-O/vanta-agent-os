@@ -96,12 +96,14 @@ VANTA_AUTONOMY_LEVEL=1 npm run vanta -- task run examples/tasks/time-summary.jso
 
 npm run vanta -- task status          # list tasks
 npm run vanta -- task status <id>     # one task: steps, attempts, usage vs limits
+npm run vanta -- task pause <id>      # cooperative pause at the next step boundary (works across processes)
 ```
 
 - Ctrl-C cancels a running task. If a step on a tool that is not explicitly idempotent was in flight, the task becomes **BLOCKED** with `outcomeUnknown=true`. It is never retried or re-run, and human resolution is not yet supported (IDEA-009).
-- Exit codes: COMPLETED 0, FAILED 1, AWAITING_APPROVAL 3, BLOCKED 4, PAUSED 5, CANCELLED 130.
+- Exit codes: COMPLETED 0, FAILED 1, AWAITING_APPROVAL 3, BLOCKED 4, PAUSED 5, CANCELLED 130. `task pause`: 0 requested/applied/no-op, 4 if recovery found BLOCKED, 6 invalid state. Any command: 7 if the lock is held by a live or unverifiable owner.
 - Limits: `VANTA_TASK_MAX_ATTEMPTS_PER_STEP` (2), `VANTA_TASK_MAX_ATTEMPTS` (10), `VANTA_TASK_MAX_TOOL_CALLS` (10), `VANTA_TASK_MAX_DURATION_MS` (600000), `VANTA_TASK_MAX_STEPS` (20). See `.env.example`.
-- If a process is killed with `kill -9`, its `lock` file remains. Delete `$VANTA_DATA_DIR/tasks/<id>/lock` only after confirming the process is gone; the next `task resume` then recovers the task.
+- `task pause <id>` is cooperative. If the task is running in another process, a pause *request* is persisted and applied at that process's next step boundary; an in-flight tool is never interrupted. If the owner has crashed, the task is recovered directly to PAUSED, or to BLOCKED if a dispatched non-idempotent step's outcome is unknown. CREATED, AWAITING_APPROVAL, BLOCKED and finished tasks are rejected (exit 6). Resume with `task resume <id>`.
+- **Locks:** a crashed or `kill -9`'d owner's lock is reclaimed automatically only when provably stale: same host, and the pid is gone or was reused (Linux start time differs). Otherwise you get exit 7 and a message. Then, and only after confirming no process uses the task, delete `$VANTA_DATA_DIR/tasks/<id>/lock` and run `task resume`. On macOS, a reused pid is refused rather than guessed.
 - Task data is plaintext local data. Retention, archival, and cleanup are not implemented yet (IDEA-012).
 
 Model note: tool-calling quality varies a lot among small local models. `llama3.2` (3B) and `qwen2.5:3b` both support Ollama tool calling and fit comfortably in a Pi 5's 8 GB. Expect several seconds or more per response on the CPU. These are recommendations, not benchmarked results.
