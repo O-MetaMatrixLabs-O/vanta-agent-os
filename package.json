@@ -37,6 +37,7 @@
   "license": "Apache-2.0",
   "devDependencies": {
     "@types/node": "22.10.0",
+    "canonicalize": "5.1.0",
     "tsx": "4.23.15",
     "typescript": "5.7.3",
     "vitest": "4.1.11"
