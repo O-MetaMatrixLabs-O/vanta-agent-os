@@ -15,8 +15,8 @@ These decisions supersede any conflicting text further down. The affected sectio
 | D2 | **Approval:** raising global autonomy is **not** an approval mechanism. At autonomy 0, a tool step stops the task in `AWAITING_APPROVAL` and no tool executes. `task resume` continues only if the **current** policy, re-evaluated, permits the pending step. Otherwise the task stays `AWAITING_APPROVAL` and nothing executes. Changing autonomy is a deliberate configuration or testing action, not per-step approval. There is no interactive per-step approval; that is IDEA-008, PROPOSED. |
 | D3 | **Model steps:** a model step is exactly **one** bounded model invocation through the existing runtime/`ModelProvider`, with **tools disabled**. Its output may be consumed by later predefined steps through a minimal reference. It can never generate or modify the step list. There is no model planning, dynamic or recursive task creation, or autonomous loop. |
 | D4 | **Limits:** defaults are **2 attempts per step, 10 attempts per task, 10 tool calls per task, and a 10-minute wall clock**. They are configurable via env/config within hard bounds, not hard-coded. The Task Engine enforces every limit and each one has a test. |
-| D5 | **Interrupted side effects:** if cancellation, a timeout, process interruption, or any other failure hits a tool that is **not explicitly idempotent** while it executes, and the outcome cannot be established, the task becomes **`BLOCKED`** and the step records `outcomeUnknown: true`. It is never reported as success, never retried, and never re-executed after recovery. A human must resolve it (the mechanism is deferred to IDEA-009). **`CANCELLED` means stopped cleanly with no unresolved external outcome.** |
-| D6 | **Idempotency:** requires an explicit declaration and is **never inferred from risk**. Risk describes consequence; idempotency describes whether a re-run is safe. Default: `false`. |
+| D5 | **Interrupted side effects:** if cancellation, a timeout, process interruption, or any other failure hits a tool after its durable dispatch boundary (`step_dispatched`) and the outcome cannot be established, **regardless of the tool's idempotency classification** *(Amended by A4, 2026-10-07)*, the task becomes **`BLOCKED`** and the step records `outcomeUnknown: true`. It is never reported as success, never retried, and never re-executed after recovery. A human must resolve it (the mechanism is deferred to IDEA-009). **`CANCELLED` means stopped cleanly with no unresolved external outcome.** |
+| D6 | **Idempotency:** requires an explicit declaration and is **never inferred from risk**. Risk describes consequence; idempotency describes the semantics of repeating an operation. Default: `false`. *(Amended by A4, 2026-10-07)*: idempotency is **not** an authorization mechanism and never permits replay or recovery of an operation whose outcome is unknown after dispatch. |
 | D7 | **Storage:** JSON task definition files; task data under `VANTA_DATA_DIR/tasks`. Retention, archival, and cleanup are deferred (IDEA-012). |
 | D8 | **Types:** additive changes to Phase 1 types are approved, provided permission and autonomy behavior is unchanged and existing Phase 1 tests keep their meaning. |
 | D9 | **Boundary:** the REQUIRED and DEFERRED lists in §8 are binding. |
@@ -82,8 +82,8 @@ Reuse the existing `TaskStatus` enum values. Do not add or rename values. Phase 
 | EXECUTING | COMPLETED | all steps `SUCCEEDED` |
 | EXECUTING | FAILED | non-retryable step failure, retries exhausted, or budget exceeded |
 | EXECUTING | AWAITING_APPROVAL | a tool step returned `approval_required` |
-| EXECUTING | PAUSED | `pause(taskId)` (applied at the next step boundary), or crash recovery when the in-flight step is safe to re-run |
-| EXECUTING | BLOCKED | a non-idempotent step's outcome is unknown: cancel, timeout, budget abort, or transport failure in flight, or crash recovery (D5) |
+| EXECUTING | PAUSED | `pause(taskId)` (applied at the next step boundary), or crash recovery when the in-flight step was **not dispatched** (known not sent) *(Amended by A4, 2026-10-07)* |
+| EXECUTING | BLOCKED | a dispatched tool step's outcome is unknown, regardless of idempotency: cancel, timeout, budget abort, or transport failure after dispatch, or crash recovery with `step_dispatched` (D5) *(Amended by A4, 2026-10-07)* |
 | EXECUTING | CANCELLED | `cancel(taskId)` (cooperative abort) |
 | PAUSED | EXECUTING | explicit `resume(taskId)` |
 | PAUSED | CANCELLED | `cancel(taskId)` |
@@ -107,7 +107,7 @@ stateDiagram-v2
     EXECUTING --> FAILED: non-retryable / retries or budget exhausted
     EXECUTING --> AWAITING_APPROVAL: approval_required
     EXECUTING --> PAUSED: pause (step boundary) / safe recovery
-    EXECUTING --> BLOCKED: outcome unknown (non-idempotent)
+    EXECUTING --> BLOCKED: outcome unknown after dispatch (any idempotency; A4)
     EXECUTING --> CANCELLED: cancel (clean, no unknown outcome)
     PAUSED --> EXECUTING: resume
     PAUSED --> CANCELLED: cancel
@@ -121,10 +121,10 @@ stateDiagram-v2
 
 ### Step statuses (REQUIRED FOR PHASE 2)
 
-`PENDING → RUNNING → SUCCEEDED | FAILED | AWAITING_APPROVAL | OUTCOME_UNKNOWN | CANCELLED` (plus `INTERRUPTED` for an idempotent attempt found open at recovery, which goes back to PENDING).
+`PENDING → RUNNING → SUCCEEDED | FAILED | AWAITING_APPROVAL | OUTCOME_UNKNOWN | CANCELLED` (plus `INTERRUPTED` for an attempt found open at recovery **without** `step_dispatched`, which goes back to PENDING) *(Amended by A4, 2026-10-07)*.
 
 - `RUNNING` means an **intent record** has been durably written for the current attempt.
-- A retry moves a step from `FAILED` (retryable) back to `RUNNING` with `attempt + 1`. A retry never happens from `OUTCOME_UNKNOWN` unless the step is idempotent (§6).
+- A retry moves a step from `FAILED` (retryable) back to `RUNNING` with `attempt + 1`. A retry never happens from `OUTCOME_UNKNOWN`, regardless of idempotency *(Amended by A4, 2026-10-07)*.
 
 ---
 
@@ -203,14 +203,14 @@ Steps are supplied **at task creation** as an explicit, immutable list. There is
 | Tool `approval_required` | **No** (not a failure) | step and task AWAITING_APPROVAL (§7) |
 | Tool `invalid_arguments` | **No** | step FAILED → task FAILED (the args are literal; retrying cannot help) |
 | Tool `tool_error` reported by the tool (MCP `isError`, `failureKind: "tool_reported"`) | **No** | step FAILED. A per-tool `retryableErrors` flag is PROPOSED |
-| Tool `timeout`, or `tool_error` caused by an executor exception or transport failure (`failureKind: "exception"`) | **Only if the tool is explicitly idempotent** (D6) | idempotent → retry; otherwise → step OUTCOME_UNKNOWN, task **BLOCKED** (D5) |
-| Tool `cancelled` (caller abort) | n/a | not executed, or executed but idempotent → CANCELLED; executed and non-idempotent → OUTCOME_UNKNOWN → **BLOCKED** |
+| Tool `timeout`, or `tool_error` caused by an executor exception or transport failure (`failureKind: "exception"`) | **Only if not dispatched** (known not sent) | not dispatched → retry within limits; dispatched → step OUTCOME_UNKNOWN, task **BLOCKED** (D5), regardless of idempotency *(Amended by A4, 2026-10-07)* |
+| Tool `cancelled` (caller abort) | n/a | not dispatched → CANCELLED; dispatched with no established result → OUTCOME_UNKNOWN → **BLOCKED**, regardless of idempotency *(Amended by A4, 2026-10-07)* |
 | `skipped` (cap) | n/a | cannot occur; tool steps are single calls |
 | Model `ModelError`: `UNAVAILABLE`, `TIMEOUT`, `HTTP_ERROR` with status ≥ 500 | **Yes** (model calls have no side effects) | retry with backoff |
 | Model `MODEL_NOT_FOUND`, `UNSUPPORTED`, `INVALID_RESPONSE`, `CONTEXT_OVERFLOW`, other `HTTP_ERROR` | **No** | step FAILED |
 | Abort or cancel | n/a | §5 |
 
-Rationale: a tool timeout or transport break means the tool **may have run**. For anything non-idempotent, retrying could duplicate a side effect. Phase 1 only has `get_time` (idempotent), but the rule must be right before write tools exist.
+Rationale: a tool timeout or transport break means the tool **may have run**. Retrying could duplicate a side effect. *(Amended by A4, 2026-10-07)*: this applies to every dispatched tool; an idempotency declaration does not establish the outcome and does not authorize replay. Phase 1 only has `get_time` (idempotent), but the rule must be right before write tools exist.
 
 ### Limits and backoff (REQUIRED FOR PHASE 2; D4)
 
@@ -232,7 +232,7 @@ All limits come from config/env, are clamped to hard bounds, and are **snapshott
 - Too many declared steps → rejected at creation.
 - Per-step attempts exhausted → task FAILED (`retries_exhausted`).
 - Task attempts or tool calls exhausted → task FAILED (`budget_exceeded`).
-- Wall clock: active time is summed across runs and persisted. The limit is checked before each attempt, and a timer aborts the in-flight attempt. If the in-flight step was non-idempotent and executing, the task becomes BLOCKED (D5); otherwise it becomes FAILED (`budget_exceeded`).
+- Wall clock: active time is summed across runs and persisted. The limit is checked before each attempt, and a timer aborts the in-flight attempt. If the in-flight tool step was dispatched, the task becomes BLOCKED (D5), regardless of idempotency *(Amended by A4, 2026-10-07)*; otherwise it becomes FAILED (`budget_exceeded`).
 
 Budget counters are persisted, so a restart does not reset them. **No loops:** the engine walks a finite list. Total work is bounded by `steps × maxAttempts` and by the budgets, whichever is smaller.
 
@@ -250,8 +250,8 @@ Budget counters are persisted, so a restart does not reset them. **No loops:** t
 - The engine writes the outcome **after** the abort settles:
   - Abort before the executor was invoked (e.g. during backoff or a model step): step CANCELLED, task CANCELLED.
   - Abort while a tool was in flight:
-    - The tool is **idempotent**: step CANCELLED, task CANCELLED.
-    - The tool is **not explicitly idempotent**: step **OUTCOME_UNKNOWN** (`outcomeUnknown: true`), never recorded as success. Task → **BLOCKED** (D5). CANCELLED is reserved for clean stops.
+    - The call was **not dispatched**: step CANCELLED, task CANCELLED.
+    - The call was **dispatched** and no result is established, **regardless of idempotency**: step **OUTCOME_UNKNOWN** (`outcomeUnknown: true`), never recorded as success. Task → **BLOCKED** (D5). CANCELLED is reserved for clean stops. *(Amended by A4, 2026-10-07)*
 - **Pause** is cooperative at step boundaries only. It never aborts an in-flight step.
 - **CLI:** SIGINT/SIGTERM in the running process triggers `cancel` (REQUIRED). Cancelling from a *different* process (e.g. `vanta task cancel <id>` while another process runs it) is PROPOSED (IDEA-010), because the single-writer lock prevents a second writer.
 
@@ -270,7 +270,7 @@ An attempt that has an intent record but no result record is **outcome unknown**
 ### Idempotency (REQUIRED FOR PHASE 2)
 
 - `ToolDefinition` gains `idempotent?: boolean`. MCP tools get it from local config (`McpServerConfig.toolIdempotent`). The default is **false**, and it is **never inferred from risk** (D6). For example, the in-repo `get_time` is configured `idempotent: true`, while a risk-0 tool without the flag is non-idempotent.
-- A step may be retried or re-run automatically only if it is explicitly idempotent.
+- ~~A step may be retried or re-run automatically only if it is explicitly idempotent.~~ *(Amended by A4, 2026-10-07)*: a tool step may be retried automatically only after a **known** outcome that policy treats as retryable (e.g. known not sent). An unknown outcome after dispatch is never retried or re-run, regardless of idempotency.
 - Model steps are idempotent by explicit definition: one side-effect-free model call with tools disabled. This is a declared property of the step kind, not an inference from risk.
 - Each attempt has an idempotency key, `<taskId>:<stepId>:<attempt>`. Phase 2 **records** it in events and logs. Passing it to MCP servers (e.g. via request `_meta`) for server-side dedupe is PROPOSED.
 
@@ -280,8 +280,8 @@ An attempt that has an intent record but no result record is **outcome unknown**
 
 | Found state | Last step | Recovery action |
 |---|---|---|
-| `EXECUTING` | Intent with no result, step explicitly idempotent | Record that attempt as `INTERRUPTED`, reset the step to PENDING, task → **PAUSED** (`recovered_after_crash`) |
-| `EXECUTING` | Intent with no result, step **non-idempotent** | Step **OUTCOME_UNKNOWN**, task → **BLOCKED** (`needs_owner_attention`). **Never re-run automatically.** |
+| `EXECUTING` | Intent with no result, **no `step_dispatched`** (incl. model steps) | Record that attempt as `INTERRUPTED`, reset the step to PENDING, task → **PAUSED** (`recovered_after_crash`) *(Amended by A4, 2026-10-07)* |
+| `EXECUTING` | Intent with no result, **`step_dispatched` recorded**, any idempotency | Step **OUTCOME_UNKNOWN**, task → **BLOCKED** (`needs_owner_attention`). **Never re-run automatically.** *(Amended by A4, 2026-10-07)* |
 | `EXECUTING` | No open intent | task → PAUSED |
 | `CREATED`, `PAUSED`, `AWAITING_APPROVAL`, `BLOCKED` | n/a | unchanged |
 
@@ -338,11 +338,11 @@ Scheduler and cron; background or event-triggered tasks; model-driven planning a
 | T4 | Atomic snapshot write | a simulated crash after the tmp write and before rename leaves the old task.json intact; reload rebuilds from events |
 | T5 | Torn final JSONL line | ignored with a warning; corrupt middle line → task unreadable and not executed |
 | T6 | Lockfile | a second `open()` on the same dir fails with a clear error |
-| T7 | Recovery: EXECUTING + open intent, idempotent step | attempt recorded OUTCOME_UNKNOWN; task PAUSED; **no automatic execution on open** |
+| T7 | Recovery: EXECUTING + open intent, not dispatched | attempt INTERRUPTED; task PAUSED; **no automatic execution on open** *(Amended by A4, 2026-10-07)*: a dispatched idempotent step → BLOCKED (see A4 tests) |
 | T8 | Recovery: EXECUTING + open intent, non-idempotent step | step OUTCOME_UNKNOWN; task BLOCKED; executor spy **0 calls** after open and after `resume` (resume rejected) |
 | T9 | Retry limit | transient model `UNAVAILABLE` ×3 with `maxAttempts=2` → 2 attempts, then FAILED; backoff via fake clock |
 | T10 | Non-retryable classes | `denied`, `invalid_arguments`, `tool_error`, `MODEL_NOT_FOUND` → exactly 1 attempt, task FAILED |
-| T11 | Timeout on idempotent vs non-idempotent tool | idempotent retried; non-idempotent → OUTCOME_UNKNOWN, BLOCKED, no retry |
+| T11 | Timeout after dispatch on idempotent vs non-idempotent tool | **both** → OUTCOME_UNKNOWN, BLOCKED, no retry *(Amended by A4, 2026-10-07)* |
 | T12 | Budgets | `maxToolCalls`, `maxAttemptsTotal`, `maxDurationMs` (fake clock) each stop the task → FAILED `budget_exceeded`; counters survive restart |
 | T13 | Cancellation propagation | the abort reaches the mock model fetch's signal and the MCP executor's signal (fixture `slow` tool sees `signal.aborted`); task CANCELLED; `cancel_requested` written before the abort |
 | T14 | Cancel during in-flight non-idempotent step | step OUTCOME_UNKNOWN with `outcomeUnknown: true` (never SUCCEEDED); task **BLOCKED** (D5) |
@@ -361,7 +361,7 @@ Expanded after D10:
 | T22 | Model output tries to add or alter steps | step list unchanged; output stored as text only |
 | T23 | Model output consumed by a later tool step via `$fromStep` | resolved string reaches the tool arguments |
 | T24 | Model failure classification | `UNAVAILABLE` retried within limits; `MODEL_NOT_FOUND` not retried |
-| T25 | Cancel between steps, or during an idempotent tool | task CANCELLED, no `outcomeUnknown` |
+| T25 | Cancel between steps, or before dispatch | task CANCELLED, no `outcomeUnknown` *(Amended by A4, 2026-10-07)*: cancel after dispatch of an idempotent tool → BLOCKED |
 | T26 | Idempotency is not inferred from risk 0 | a risk-0 tool without `idempotent: true` that times out → BLOCKED, no retry |
 | T27 | `$fromStep` referencing a later or unknown step | rejected at creation |
 | T28 | Cancel on a BLOCKED task | refused; task stays BLOCKED |
@@ -524,10 +524,10 @@ Example task file (proposal):
 ## Risks and trade-offs
 
 - **Explicit plans limit usefulness.** The engine runs only what the owner wrote. This is deliberate: autonomy arrives in Phase 4, on top of a proven engine.
-- **Unknown outcomes need a human.** BLOCKED tasks with non-idempotent steps cannot progress without IDEA-009; in Phase 2 they can only be failed or cancelled. This is safe, but may feel inflexible.
+- **Unknown outcomes need a human.** BLOCKED tasks (any dispatched step with an unknown outcome, *(Amended by A4, 2026-10-07)*) cannot progress without IDEA-009; in Phase 2 they can only be failed or cancelled. This is safe, but may feel inflexible.
 - **Resume-after-config-change as the approval path.** It reuses the existing policy without inventing a mechanism. However, it raises autonomy for the whole process, not just one step. IDEA-008 addresses this later.
 - **fsync per event costs latency** on SD cards (milliseconds per write), which is acceptable for low step counts. The lockfile can go stale after a hard crash; the Phase 2 remedy is manual.
-- **A mis-set `idempotent` flag** could allow a re-run of a side-effecting tool. Mitigations: the flag defaults to false, re-runs require risk 0 as well, and the flag is local config only.
+- **A mis-set `idempotent` flag** ~~could allow a re-run of a side-effecting tool~~. *(Amended by A4, 2026-10-07)*: the flag no longer enables any re-run after dispatch, so this risk is removed by design (once the runtime conforms). Note: the original "re-runs require risk 0 as well" mitigation was never implemented.
 - **Interface additions** (`signal`, `idempotent`, budget fields) touch Phase 1 modules. They are small and backward compatible, but they are production changes requiring review at implementation time.
 
 ---
@@ -559,7 +559,7 @@ Implementation:
 - The engine's `onDispatch` hook synchronously appends `step_dispatched` to `events.jsonl` (`writeSync` + `fsyncSync`), then writes the snapshot.
 - Only after the hook returns does the orchestrator mark the call dispatched, and only then does the gateway call `client.callTool` (for non-reporting executors, `execute()`).
 - Any exception in the hook (append, fsync, or snapshot) propagates before the request is initiated. The result is a known "not dispatched" failure, verified by OU-9.
-- If the fsynced event is written but the snapshot write then fails, the request is still not sent. Recovery sees `step_dispatched` and treats the step conservatively as dispatched (BLOCKED for non-idempotent tools). That may over-block but never under-reports.
+- If the fsynced event is written but the snapshot write then fails, the request is still not sent. Recovery sees `step_dispatched` and treats the step conservatively as dispatched (BLOCKED, regardless of idempotency *(Amended by A4, 2026-10-07)*). That may over-block but never under-reports.
 
 Outcome rules:
 
@@ -572,11 +572,11 @@ Outcome rules:
 | cancel or pause before dispatch | no | known → CANCELLED (pause never aborts) |
 | MCP `isError` response | yes, and a response arrived | known tool failure → FAILED, not retried (see A1 note) |
 | success | yes | SUCCEEDED |
-| timeout after dispatch | yes | idempotent → retry; otherwise **unknown → BLOCKED** |
-| cancel or abort (incl. wall-clock budget) after dispatch | yes | idempotent → CANCELLED or FAILED(budget); otherwise **unknown → BLOCKED** |
-| transport drop or exception after dispatch with no response | yes | idempotent → retry; otherwise **unknown → BLOCKED** |
+| timeout after dispatch | yes | **unknown → BLOCKED**, regardless of idempotency (A4) |
+| cancel or abort (incl. wall-clock budget) after dispatch | yes | **unknown → BLOCKED**, regardless of idempotency (A4) |
+| transport drop or exception after dispatch with no response | yes | **unknown → BLOCKED**, regardless of idempotency (A4) |
 | crash: intent recorded, no `step_dispatched` | no | recovery → step PENDING (attempt not counted), task PAUSED; resume re-checks permission and runs it |
-| crash: `step_dispatched` recorded, no result | yes | idempotent → PAUSED and re-run on resume; otherwise **BLOCKED + outcomeUnknown**, never re-executed |
+| crash: `step_dispatched` recorded, no result | yes | **BLOCKED + outcomeUnknown**, never re-executed, regardless of idempotency (A4) |
 | older logs: intent without the `dispatched` field | treated as yes | conservative |
 
 **Note on `isError`:** the server answered and reported failure, so from the system's view the outcome is established. Phase 2 treats it as a known failure. It is not retried, because the server's own failure could still have had partial side effects, and retrying a non-idempotent tool would be unsafe. Its status is "FAILED with the tool's message", not "unknown". If a tool's error can mean a partial effect, that is the tool's contract to state; making this per-tool configurable is PROPOSED (IDEA-014).
@@ -598,7 +598,7 @@ Pause is **cooperative**: it takes effect at a step boundary after the current s
 |---|---|---|
 | EXECUTING in this process | in-memory flag; applied at the next boundary | 0 |
 | EXECUTING, lock held by a live (or unverifiable) owner in another process | writes `tasks/<id>/control/pause-request` (atomic file write; **does not touch `events.jsonl`**, preserving single-writer). The owner checks it at each step boundary (and between retry attempts), records `pause_request_consumed` and `PAUSED (paused_by_request)`, then deletes the request | 0 ("requested") |
-| EXECUTING, no lock or a provably stale lock (owner crashed) | takes the lock (reclaiming if stale) and runs crash recovery directly: → PAUSED, or → BLOCKED if a dispatched non-idempotent step's outcome is unknown | 0 (PAUSED) / 4 (BLOCKED) |
+| EXECUTING, no lock or a provably stale lock (owner crashed) | takes the lock (reclaiming if stale) and runs crash recovery directly: → PAUSED, or → BLOCKED if a dispatched step's outcome is unknown (any idempotency, A4) | 0 (PAUSED) / 4 (BLOCKED) |
 | PAUSED | no-op | 0 |
 | CREATED | rejected: not started (use `task run`/`resume`, or `cancel` in the API) | 6 |
 | AWAITING_APPROVAL | rejected: nothing is executing, and the task is already stopped awaiting a policy that permits the step. Pausing would add a second waiting state with no benefit | 6 |
@@ -632,3 +632,47 @@ The takeover is recorded as a `lock_reclaimed` event and a warning log. Locks ar
 - **macOS and other systems without `/proc`:** `startTime` is always `null`, so only ESRCH reclaims. A live pid, even a reused one, is refused. This is the safe failure direction.
 - **Manual recovery** when refused: confirm no process is using the task, delete the lock file, then run `task resume`.
 - Network filesystems shared between hosts are out of scope (the different-host check refuses); see IDEA-015.
+
+---
+
+## Addendum A4 (2026-10-07, owner-approved): O-1, unknown outcome is BLOCKED regardless of idempotency
+
+**Owner decision (verbatim):**
+
+> "Once a durable dispatch boundary has been crossed and the external outcome cannot be established, the task enters BLOCKED regardless of tool idempotency. Idempotency does not authorize replay or recovery."
+
+**Normative rules:**
+1. Idempotency describes the semantics of repeating an operation.
+2. Idempotency is **not** an authorization mechanism.
+3. The durable 'sent' boundary (`step_dispatched`, A1) means the external operation **may already have occurred**.
+4. If the outcome cannot be established safely, the task **must** enter BLOCKED (`outcomeUnknown: true`).
+5. This holds **regardless of the idempotency classification**.
+6. A BLOCKED unknown outcome **must not be automatically replayed**.
+7. Any future recovery mechanism (e.g. IDEA-009) requires **separate architectural approval**.
+
+**Outcome table (tool steps):**
+
+| Outcome | Behavior |
+|---|---|
+| Known failure | may retry per existing policy: not dispatched → retry within limits. `invalid_arguments`, denials, and MCP `isError` stay non-retryable (A1) |
+| Known success | continue |
+| Unknown outcome after dispatch: crash, timeout, transport drop or exception, cancel or budget abort | **BLOCKED**. `idempotent: true` does not permit replay |
+
+**Scope:**
+- Model steps never cross a dispatch boundary: they have no `step_dispatched` and run with tools disabled and no external side effect.
+- Their recovery and retry behavior (D6 "idempotent by step kind") is unchanged.
+- What D6 still governs: the declaration remains explicit, defaults to false, and is never inferred from risk. It is kept as descriptive metadata only, e.g. for future server-side dedupe or IDEA-009.
+
+**Superseded wording:** every passage marked *"Amended by A4"* above (D5, D6, §1 transitions and step statuses, §4 classification, budgets, §5, §6 idempotency and recovery, §9 T7/T11/T25, risks, A1 table, A2 table) is superseded where it conflicts with this addendum.
+
+**Implementation status: does NOT yet conform.** Verified on `main` @ `4950b36`:
+- `src/tasks/engine.ts:276-278`: crash recovery of a dispatched, idempotent intent records `step_finished PENDING` ("interrupted; recovered (idempotent)") and sets the task to **PAUSED**, so `task resume` re-runs the step.
+- `src/tasks/engine.ts:527-528`: `classifyTool` classes a timeout or exception after dispatch of an idempotent tool as **`retry`**.
+- `src/tasks/engine.ts:518-519`: a `cancelled` result after dispatch of an idempotent tool is classed `cancelled` (task CANCELLED) instead of unknown → BLOCKED.
+
+Matching tests encode the old behavior and will need updating in that change: T7, T11, T25, and the idempotent rows of the A1 outcome tests.
+
+Today only the in-repo `get_time` tool is declared idempotent, so the practical exposure is small.
+
+**The conforming runtime change is NOT authorized by this amendment.** It will be a separate, owner-gated change with its own tests. Until then, this document is normative and the code is a known, documented deviation.
+
