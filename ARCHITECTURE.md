@@ -40,7 +40,7 @@ Cross-cutting: **Permission Engine**, **Task Manager**, **Memory**, **Identity**
 
 ### Agent Core
 
-Central coordinator. Accepts goals, creates tasks, runs bounded steps, consults the model for planning / tool-call proposals, and never executes tools without Permission Engine approval. `AgentCore`/`StubAgentCore` remain Phase 3 placeholders. Phase 1's bounded per-turn behavior lives in `VantaRuntime` (`src/core/runtime.ts`).
+Central coordinator. Accepts goals, creates tasks, runs bounded steps, consults the model for planning / tool-call proposals, and never executes tools without Permission Engine approval. `AgentCore`/`StubAgentCore` remain unimplemented placeholders for a future autonomous-execution phase (Phase 3 is retired). Bounded multi-step tasks are implemented by the Phase 2 Task Engine (`src/tasks/`). Phase 1's bounded per-turn behavior lives in `VantaRuntime` (`src/core/runtime.ts`).
 
 ### Model Abstraction
 
@@ -177,7 +177,7 @@ src/cli.ts  (composition root: the ONLY place concrete classes are chosen)
 
 Turn flow (ADR-011): user → runtime → model (tools advertised) → ≤3 proposed calls, each going **lookup → permission → validate → execute (timeout) → normalize** → model again **without tools** → answer. Unknown tools (denied by the engine), invalid arguments, denials, approval-required, tool errors, MCP `isError`, and timeouts all come back as structured `ToolInvocationResult`s. The runtime feeds them back to the model; nothing crashes the turn.
 
-Divergences from the conceptual diagram in Phase 1: there is no Gateway layer yet (the CLI talks to the runtime directly), no Model Router (the runtime takes one `ModelProvider`), and no Task Manager (`AgentCore` remains a Phase 3 stub). These are intentional scope limits, not design changes.
+Divergences from the conceptual diagram in Phase 1: there is no Gateway layer yet (the CLI talks to the runtime directly), no Model Router (the runtime takes one `ModelProvider`), and no Task Manager in Phase 1 (`AgentCore` remains a stub; bounded tasks arrived in Phase 2 as the Task Engine, `src/tasks/`). These are intentional scope limits, not design changes.
 
 ## Phase 2 implementation (Task Engine, ADR-014)
 

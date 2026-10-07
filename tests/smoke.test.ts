@@ -40,7 +40,7 @@ describe("smoke", () => {
     expect(r.listByRisk(0).map((t) => t.name)).toEqual(["a"]);
   });
 
-  it("exposes TaskStatus lifecycle enums (Phase 3 placeholder)", () => {
+  it("exposes TaskStatus lifecycle enums (enforced by the Phase 2 Task Engine)", () => {
     expect(TaskStatus.CREATED).toBe("CREATED");
   });
 });

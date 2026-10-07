@@ -56,10 +56,10 @@ export class StubAgentCore implements AgentCore {
   }
 
   async pause(_taskId: TaskId): Promise<Task> {
-    throw new Error("StubAgentCore.pause: not implemented until Phase 3+");
+    throw new Error("StubAgentCore.pause: not implemented (reserved for a future autonomous-execution phase; bounded tasks use the Task Engine)");
   }
 
   async cancel(_taskId: TaskId): Promise<Task> {
-    throw new Error("StubAgentCore.cancel: not implemented until Phase 3+");
+    throw new Error("StubAgentCore.cancel: not implemented (reserved for a future autonomous-execution phase; bounded tasks use the Task Engine)");
   }
 }
