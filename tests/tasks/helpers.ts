@@ -50,6 +50,7 @@ export function makeEnv(opts: {
   calls?: ToolCallRecord[];
   toolTimeoutMs?: number;
   lockEnv?: LockEnvironment;
+  dryRun?: boolean;
 }) {
   const dir = opts.dir ?? tmpDataDir();
   const clock = opts.clock ?? new FakeClock();
@@ -80,7 +81,7 @@ export function makeEnv(opts: {
     },
     logger: silentLogger,
     timeoutMs: opts.toolTimeoutMs ?? 60_000,
-    dryRun: false,
+    dryRun: opts.dryRun ?? false,
   });
   const model = opts.model ?? new ScriptedModelProvider(opts.modelScript ?? []);
   const runtime = new VantaRuntime({ model, registry, orchestrator, logger: silentLogger });
