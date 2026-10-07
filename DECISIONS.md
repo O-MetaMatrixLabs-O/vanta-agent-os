@@ -222,3 +222,7 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 ---
 
 ### ADR-017 — Scoped Approvals (Revision 3): **Proposed; accepted in principle 2026-10-07; implementation NOT authorized.** [docs/adr/ADR-017-scoped-approvals.md](./docs/adr/ADR-017-scoped-approvals.md)
+
+---
+
+### Stage 0 — Shared security setup (P4 / IDEA-019): **Approved for implementation by owner 2026-10-07; PR pending owner review.** Single construction path `src/security/setup.ts` per the Stage 0 design (Q1–Q6 as recommended). No authorization-rule change.

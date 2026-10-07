@@ -21,6 +21,7 @@
 - **Owner direction 2026-10-07 (ADR-016, accepted in principle, NOT implemented):**
   - The next capability is **Scoped Approvals**; it has **not started**.
   - P1 and P2 are approved in principle; P3 is deferred; P4 is required before MCP config or a Gateway.
+- **Stage 0, shared security setup (P4 / IDEA-019): implemented on branch `stage-0/shared-security-setup`, PR awaiting owner review.** Single construction path (`src/security/setup.ts`), frozen policy snapshot, sealed registry, no rule changes. It is the prerequisite for ADR-017 Stages 1–5. Approvals are not implemented.
 - **Next phase (previous note): TBD by the owner.** The number 3 is retired. The review recommends a small corrective Phase 2.1, then per-step approvals (IDEA-008), before Phase 4.
 - **Roadmap renumbered (D1):** old 1 + old 2 (Tool System) → Phase 1 (complete); old 3 (Task Engine) → Phase 2; the number 3 is retired; 4–10 are unchanged.
 

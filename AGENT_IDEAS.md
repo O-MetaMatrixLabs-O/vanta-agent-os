@@ -425,7 +425,7 @@ Each idea must include:
 - **Potential risks:** See the review.
 - **Estimated complexity:** S
 - **Suggested implementation phase:** unassigned (before MCP config / gateway)
-- **Status:** APPROVED (future requirement; not implemented)
+- **Status:** IMPLEMENTED (Stage 0, PR pending owner review): `src/security/setup.ts` `createSecuritySetup`
 - **Owner decision:** 2026-10-07: Approved. A shared setup / single composition root is required before MCP configuration (IDEA-006) or any Gateway/API (ADR-016).
 
 ---
