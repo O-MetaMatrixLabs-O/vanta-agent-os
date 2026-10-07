@@ -218,3 +218,7 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
   - P3 (redaction) is deferred: credentials should never enter task state or model context.
   - P4 (shared setup) is required before MCP configuration or a Gateway.
 
+
+---
+
+### ADR-017 — Scoped Approvals (Revision 3): **Proposed; accepted in principle 2026-10-07; implementation NOT authorized.** [docs/adr/ADR-017-scoped-approvals.md](./docs/adr/ADR-017-scoped-approvals.md)
