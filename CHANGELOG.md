@@ -8,6 +8,12 @@ once releases begin.
 
 ## [Unreleased]
 
+### Docs — post-Phase-2 architecture review (2026-10-07)
+
+- Added `docs/reviews/2026-10-07-post-phase-2-review.md`: grade B+; corrective items C1 (torn-tail append corruption) and C2 (docs drift); PROPOSED P1–P6.
+- Added PROPOSED ideas IDEA-016 to IDEA-021.
+- PROJECT_STATE: Phase 2 merged; next phase TBD by the owner.
+
 ### Added — Phase 2 review changes (ADR-014 addendum, 2026-10-07)
 
 - `task pause <id>`: cooperative and cross-process (a `control/pause-request` file, consumed at step boundaries). It never aborts an in-flight step. A crashed owner's task is recovered directly.
