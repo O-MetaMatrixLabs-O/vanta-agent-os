@@ -22,11 +22,18 @@ describe("crash recovery (ADR-014 §6, D5)", () => {
     const calls: ToolCallRecord[] = [];
     const next = makeEnv({ dir: env.dir, autonomy: 4, calls });
     expect(next.engine.get(id).status).toBe(TaskStatus.EXECUTING); // reading never recovers/executes
+    // (1) the 'sent' checkpoint was durably persisted by the real run before the call, with no result after it
+    const before = next.store.readEvents(id);
+    expect(before.some((e) => e.type === "step_dispatched" && e.stepId === "w")).toBe(true);
+    expect(before.some((e) => e.type === "step_finished")).toBe(false);
+    // (2)+(3) recovery → BLOCKED + outcomeUnknown
     const r = await next.engine.resume(id);
     expect(r.status).toBe(TaskStatus.BLOCKED);
     expect(r.steps[0]).toMatchObject({ status: "OUTCOME_UNKNOWN", outcomeUnknown: true });
+    // (4) never auto-retried or re-run, including after further resumes
     expect((await next.engine.resume(id)).status).toBe(TaskStatus.BLOCKED);
     expect(calls).toHaveLength(0);
+    expect(env.calls).toHaveLength(1); // the one original (crashed) call; unchanged
   });
 
   it("T7 crash during an idempotent tool → PAUSED, no execution on read; explicit resume re-runs it", async () => {

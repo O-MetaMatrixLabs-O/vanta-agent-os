@@ -104,7 +104,8 @@ All task tests are hermetic: temp data dir, `FakeClock`, scripted model, fake na
 | MCP isError response → known FAILED | *OU-6* |
 | Crash after intent, before dispatch → recoverable | *OU-7* |
 | Crash after dispatch → BLOCKED, 0 re-executions | *OU-8* |
-| Dispatch checkpoint failure → tool never called | *OU-9* |
+| Dispatch checkpoint failure → tool never called (invariant: no durable 'sent' checkpoint → no request) | *OU-9* |
+| Crash right after the 'sent' checkpoint: checkpoint persisted (real run) → crash before result → BLOCKED + outcomeUnknown → never re-run (call count unchanged across repeated resumes) | `tasks/recovery.test.ts` › *T8 …*; also `tasks/outcome.test.ts` › *OU-8* (synthetic log) |
 
 Mutation checks (each change temporarily applied, then reverted), and the tests that failed:
 

@@ -129,6 +129,8 @@ describe("outcomeUnknown: known vs unknown (addendum 2026-10-07)", () => {
     expect(r.status).toBe(TaskStatus.BLOCKED);
     expect(r.steps[0]!.outcomeUnknown).toBe(true);
     expect(env.calls).toHaveLength(0);
+    expect((await env.engine.resume(t.id)).status).toBe(TaskStatus.BLOCKED);
+    expect(env.calls).toHaveLength(0);
   });
 
   it("OU-9 the dispatch checkpoint is durable BEFORE send: if it cannot be written, the tool is not called", async () => {

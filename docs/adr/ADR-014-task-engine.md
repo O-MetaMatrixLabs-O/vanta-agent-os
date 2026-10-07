@@ -551,6 +551,16 @@ Each tool attempt has an explicit **dispatch point**: the moment just before the
 - The orchestrator calls the request's `onDispatch` hook there. For the MCP gateway (`reportsDispatch = true`), that is after its pre-send checks (server connected, not already aborted) and immediately before `client.callTool`. For executors that do not report dispatch, the orchestrator conservatively marks the call dispatched right before `execute()`.
 - The engine writes a durable `step_dispatched` event inside that hook. If the write fails, the hook throws and the request is **not sent**.
 
+**'Sent' checkpoint invariant (normative):**
+- The 'sent' checkpoint must be durably persisted before the external request is initiated.
+- If that checkpoint cannot be durably persisted, the external request MUST NOT be sent.
+
+Implementation:
+- The engine's `onDispatch` hook synchronously appends `step_dispatched` to `events.jsonl` (`writeSync` + `fsyncSync`), then writes the snapshot.
+- Only after the hook returns does the orchestrator mark the call dispatched, and only then does the gateway call `client.callTool` (for non-reporting executors, `execute()`).
+- Any exception in the hook (append, fsync, or snapshot) propagates before the request is initiated. The result is a known "not dispatched" failure, verified by OU-9.
+- If the fsynced event is written but the snapshot write then fails, the request is still not sent. Recovery sees `step_dispatched` and treats the step conservatively as dispatched (BLOCKED for non-idempotent tools). That may over-block but never under-reports.
+
 Outcome rules:
 
 | Situation | Dispatched? | Classification |
@@ -570,6 +580,15 @@ Outcome rules:
 | older logs: intent without the `dispatched` field | treated as yes | conservative |
 
 **Note on `isError`:** the server answered and reported failure, so from the system's view the outcome is established. Phase 2 treats it as a known failure. It is not retried, because the server's own failure could still have had partial side effects, and retrying a non-idempotent tool would be unsafe. Its status is "FAILED with the tool's message", not "unknown". If a tool's error can mean a partial effect, that is the tool's contract to state; making this per-tool configurable is PROPOSED (IDEA-014).
+
+### Owner-approved judgment calls (2026-10-07)
+
+Matthew approved:
+- MCP `isError` replies stay **known failures** (IDEA-014 remains PROPOSED).
+- Failures before the 'sent' checkpoint (nothing sent) **may be retried** within limits.
+- Old, empty or malformed lock formats are **refused, not migrated**.
+- **AWAITING_APPROVAL cannot be paused.**
+- **No CREATED pause** in Phase 2 (out of scope).
 
 ### A2. Pause (`task pause <id>`)
 

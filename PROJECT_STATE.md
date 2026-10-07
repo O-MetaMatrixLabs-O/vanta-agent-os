@@ -5,7 +5,13 @@
 ## Current phase
 
 - **Phase 1 (Minimum Viable Agent): merged into `main`** by the owner (PR #1, 2026-10-07).
-- **Phase 2 (Task Engine): ADR-014 Accepted 2026-10-07** with owner decisions D1–D10. Implemented on branch `phase-2-task-engine` (PR to `main`, awaiting owner review; it supersedes PR #2). 118 tests pass, 2 skipped (live). Review changes (pause, stale-lock recovery, dispatch-aware outcomeUnknown) are documented in the ADR-014 addendum. Phase 3 is retired; nothing beyond Phase 2 has started.
+- **Phase 2 (Task Engine): ADR-014 Accepted 2026-10-07** with owner decisions D1–D10. Implemented on branch `phase-2-task-engine` (PR to `main`, awaiting owner review; it supersedes PR #2). 118 tests pass, 2 skipped (live). Review changes (pause, stale-lock recovery, dispatch-aware outcomeUnknown) are documented in the ADR-014 addendum.
+- **Owner-approved 2026-10-07:**
+  - MCP isError replies stay known failures (IDEA-014 PROPOSED).
+  - Failures before the 'sent' checkpoint may retry.
+  - Old, empty or malformed lock formats are refused, not migrated.
+  - AWAITING_APPROVAL cannot be paused.
+  - There is no CREATED pause in Phase 2. Phase 3 is retired; nothing beyond Phase 2 has started.
 - **Roadmap renumbered (D1):** old 1 + old 2 (Tool System) → Phase 1 (complete); old 3 (Task Engine) → Phase 2; the number 3 is retired; 4–10 are unchanged.
 
 Phase 0 is complete. ADR-003 is accepted. ADR-012 was revised and approved on 2026-10-07 and includes a pipeline-ordering addendum.
