@@ -12,6 +12,7 @@ import { InMemoryToolRegistry } from "../../src/tools/registry.js";
 import { FakeClock } from "../../src/tasks/clock.js";
 import { TaskEngine } from "../../src/tasks/engine.js";
 import { FileTaskStore } from "../../src/tasks/store.js";
+import type { Liveness, LockEnvironment } from "../../src/tasks/lock.js";
 import { ScriptedModelProvider } from "../helpers/fakes.js";
 
 export const DEFAULT_LIMITS: TaskLimits = Object.fromEntries(
@@ -31,6 +32,7 @@ const TOOLS: { name: string; risk: RiskLevel; idempotent?: boolean }[] = [
   { name: "read_a", risk: 0, idempotent: true },
   { name: "read_b", risk: 0 }, // risk 0 but NOT declared idempotent
   { name: "write_x", risk: 1 },
+  { name: "write_y", risk: 3 },
 ];
 
 export function tmpDataDir(): string {
@@ -47,6 +49,7 @@ export function makeEnv(opts: {
   clock?: FakeClock;
   calls?: ToolCallRecord[];
   toolTimeoutMs?: number;
+  lockEnv?: LockEnvironment;
 }) {
   const dir = opts.dir ?? tmpDataDir();
   const clock = opts.clock ?? new FakeClock();
@@ -81,7 +84,7 @@ export function makeEnv(opts: {
   });
   const model = opts.model ?? new ScriptedModelProvider(opts.modelScript ?? []);
   const runtime = new VantaRuntime({ model, registry, orchestrator, logger: silentLogger });
-  const store = new FileTaskStore(dir);
+  const store = new FileTaskStore(dir, opts.lockEnv);
   const engine = new TaskEngine({
     store,
     tools: orchestrator,
@@ -104,3 +107,25 @@ export function hangUntilAbort(onStart?: () => void): Handler {
 }
 
 export const flush = () => new Promise((r) => setImmediate(r));
+
+/** Deterministic lock environment: pid/host/liveness/start-time are all injected. */
+export function fakeLockEnv(o: {
+  pid?: number;
+  host?: string;
+  live?: Record<number, Liveness>;
+  start?: Record<number, string | null>;
+  now?: number;
+}): LockEnvironment & { live: Record<number, Liveness>; start: Record<number, string | null> } {
+  const pid = o.pid ?? 100;
+  const live = { [pid]: "alive" as Liveness, ...(o.live ?? {}) };
+  const start = { [pid]: "1000", ...(o.start ?? {}) };
+  return {
+    pid,
+    hostname: () => o.host ?? "host-a",
+    liveness: (p) => live[p] ?? "dead",
+    startTime: (p) => (p in start ? (start[p] as string | null) : null),
+    now: () => o.now ?? 1_800_000_000_000,
+    live,
+    start,
+  };
+}
