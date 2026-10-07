@@ -145,7 +145,11 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 - **Rationale:** Implements ADR-005 the way the owner specified. At the secure default, nothing runs without a human.
 - **Consequences:** Tests that need a tool to execute set autonomy 1 explicitly in the test, with a comment. Production defaults are unchanged. `tests/permission-policy.test.ts` (P1–P5) and `tests/permissions.test.ts` pin this behavior.
 - **Addendum, Pipeline ordering (clarified 2026-10-07, owner-approved):** `DefaultToolOrchestrator.invoke` processes every proposed call in this fixed order:
-  '''+PIPE+'''
+  1. **Tool identification**: look up the proposed name in the registry. Unknown names continue to step 2 as `registered: false`.
+  2. **Permission/risk evaluation**: the Permission Engine evaluates registration, deny/allow lists, local risk classification, and autonomy level.
+  3. **Authorization decision**: `deny` → status `denied`; `require_approval` → status `approval_required` (task-state equivalent `AWAITING_APPROVAL`); only `allow` continues.
+  4. **Argument/schema validation**: ajv against the tool's JSON Schema; a failure returns status `invalid_arguments` with `validationErrors`.
+  5. **Tool execution**: with a timeout (or `dry_run_simulated` for allowed tools with risk > 0 in dry-run), then normalization to `success` / `tool_error` / `timeout`.
 
   The ordering is **intentional**. Vanta must never validate and then execute a tool request just because its arguments are syntactically valid. Authorization is the gate, and validation only happens for authorized calls. **Consequence:** at autonomy 0, an otherwise malformed request returns `approval_required`, not `invalid_arguments`, because validation never runs until authorization is granted. The decision `require_approval` maps to status `approval_required`; the validation failure maps to `invalid_arguments`. Test [P5] *permission precedes schema validation…* pins this behavior.
 - **History (superseded 2026-10-06 version):** "autonomy N auto-allows risk ≤ N; autonomy 0 auto-allows risk-0 tools; risk > N → require_approval; validation before permission." The owner rejected it on 2026-10-07 because it conflated risk with autonomy and let risk-0 tools run autonomously at the default level.

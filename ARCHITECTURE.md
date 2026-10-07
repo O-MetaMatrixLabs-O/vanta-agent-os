@@ -74,7 +74,11 @@ Owns authorization. Inputs: tool name, whether it is registered, locally assigne
 
 Fixed, intentional pipeline (ADR-012 addendum, 2026-10-07):
 
-  '''+PIPE+'''
+1. **Tool identification**: look up the proposed name in the registry. Unknown names continue to step 2 as `registered: false`.
+2. **Permission/risk evaluation**: the Permission Engine evaluates registration, deny/allow lists, local risk classification, and autonomy level.
+3. **Authorization decision**: `deny` → status `denied`; `require_approval` → status `approval_required` (task-state equivalent `AWAITING_APPROVAL`); only `allow` continues.
+4. **Argument/schema validation**: ajv against the tool's JSON Schema; a failure returns status `invalid_arguments` with `validationErrors`.
+5. **Tool execution**: with a timeout (or `dry_run_simulated` for allowed tools with risk > 0 in dry-run), then normalization to `success` / `tool_error` / `timeout`.
 
 Authorization is the gate. Syntactically valid arguments never cause execution on their own, and validation runs only for authorized calls. As a result, at autonomy 0 a malformed request returns `approval_required` rather than `invalid_arguments`. The orchestrator fails closed: unknown tools and denied calls never reach validation or execution.
 
