@@ -91,3 +91,87 @@ Each idea must include:
 - **Suggested implementation phase:** 8 (only if measured value justifies)
 - **Status:** PROPOSED
 - **Owner decision:**
+
+---
+
+## IDEA-004
+
+- **ID:** IDEA-004
+- **Date:** 2026-10-06
+- **Title:** Migrate MCP integration to SDK v2 split packages
+- **Category:** dependencies / MCP
+- **Problem:** Phase 1 pins `@modelcontextprotocol/sdk` 1.32.1 (v1 line). Upstream now publishes the stable v2 line as `@modelcontextprotocol/client` / `server`, implementing a newer MCP spec revision.
+- **Proposed capability:** Move `src/mcp/` to the v2 client/server packages, using the upstream codemod where it applies, and re-run the MCP test suite.
+- **Why useful:** Tracks the current spec and the maintained release line, with a smaller client-only dependency footprint.
+- **Architecture impact:** Contained to `src/mcp/` and the test helpers; the gateway interface stays the same.
+- **Security implications:** Review changes to transport and auth defaults. Keep spawned-server environments minimal.
+- **Resource implications:** Neutral to slightly smaller install.
+- **Dependencies:** Phase 1 merged; v2 requires Node ≥20 (already the baseline).
+- **Potential risks:** API churn, and behavior differences for older servers.
+- **Estimated complexity:** S–M
+- **Suggested implementation phase:** 2
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-005
+
+- **ID:** IDEA-005
+- **Date:** 2026-10-06
+- **Title:** Interactive human approval channel for `require_approval`
+- **Category:** safety / UX
+- **Problem:** In Phase 1, nothing can grant approval. At the default autonomy 0 (manual confirmation for every call, ADR-012 rev. 2026-10-07), no tool ever executes; users must raise `VANTA_AUTONOMY_LEVEL` globally instead.
+- **Proposed capability:** A CLI prompt (later a Gateway/UI event) that shows the tool, redacted arguments, risk, and reason, and asks for allow-once or deny. The decision is recorded in logs.
+- **Why useful:** Enables safe use of LEVEL 1+ tools without raising global autonomy.
+- **Architecture impact:** Permission Engine decision flow, Orchestrator, CLI/Gateway, Observability.
+- **Security implications:** Approvals must be bound to the exact call (tool + args hash). No blanket approvals; approvals time out.
+- **Resource implications:** Negligible.
+- **Dependencies:** Phase 2 tool system; IDEA-002 (dry-run UI) is complementary.
+- **Potential risks:** Approval fatigue, and users approving without reading.
+- **Estimated complexity:** M
+- **Suggested implementation phase:** 2
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-006
+
+- **ID:** IDEA-006
+- **Date:** 2026-10-06
+- **Title:** Declarative MCP server config file (`VANTA_MCP_CONFIG`)
+- **Category:** MCP / configuration
+- **Problem:** Phase 1 hard-wires the in-repo time server in the CLI.
+- **Proposed capability:** A JSON config listing MCP servers (command, args, env allowlist) with a per-tool local risk classification, validated at startup.
+- **Why useful:** Adds tools without code changes, and keeps risk classification explicit and reviewable.
+- **Architecture impact:** Config schema, CLI composition root, MCP gateway.
+- **Security implications:** The config can spawn arbitrary processes, so treat it as trusted local input. Never put secrets inline; reference env names instead. Unclassified tools stay LEVEL 4.
+- **Resource implications:** Each stdio server is a process; this matters on a Pi.
+- **Dependencies:** Phase 2.
+- **Potential risks:** Misclassified risk levels; tool name collisions across servers (the registry currently rejects duplicates).
+- **Estimated complexity:** M
+- **Suggested implementation phase:** 2
+- **Status:** PROPOSED
+- **Owner decision:**
+
+---
+
+## IDEA-007
+
+- **ID:** IDEA-007
+- **Date:** 2026-10-06
+- **Title:** Tool-output hardening (size limits + injection guards)
+- **Category:** safety
+- **Problem:** Tool output is fed back to the model verbatim. A large or adversarial output could exhaust a small model's context or carry prompt-injection text.
+- **Proposed capability:** Per-tool output byte limits with truncation markers, clear data delimiters in the tool messages, and optional heuristics that flag instruction-like content.
+- **Why useful:** Matters once third-party or network tools exist; protects the small context windows of Pi-class models.
+- **Architecture impact:** Orchestrator normalization, runtime message assembly, Observability.
+- **Security implications:** Defense-in-depth only. The Permission Engine remains the real boundary.
+- **Resource implications:** Reduces token usage on constrained hardware.
+- **Dependencies:** Phase 2.
+- **Potential risks:** Truncation hiding needed data; false positives.
+- **Estimated complexity:** S–M
+- **Suggested implementation phase:** 2
+- **Status:** PROPOSED
+- **Owner decision:**

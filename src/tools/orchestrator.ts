@@ -1,86 +1,255 @@
 /**
- * Tool Orchestrator — invokes tools only after PermissionEngine approval.
+ * Tool Orchestrator — the only path from a proposed tool call to execution.
+ *
+ *   lookup → Permission Engine → validate args (JSON Schema) → execute with
+ *   timeout → normalize result
+ *
+ * Pipeline (ADR-012 rev.): permission → validate → execute. Every outcome
+ * (unknown tool → denied, invalid args, denial, approval required,
+ * thrown error, MCP isError, timeout) is a structured `ToolInvocationResult`.
+ * The orchestrator never throws for tool-level problems.
  */
 
 import type { JsonValue } from "../core/types.js";
-import type { TaskId } from "../core/task.js";
-import type { PermissionEngine } from "./permissions.js";
-import type { ToolRegistry } from "./registry.js";
+import { silentLogger, type Logger } from "../observability/logger.js";
+import type { PermissionDecision, PermissionEngine } from "./permissions.js";
+import type { ToolDefinition, ToolRegistry } from "./registry.js";
+import { AjvArgumentValidator, type ArgumentValidator } from "./validation.js";
 
 export interface ToolInvocationRequest {
-  taskId: TaskId;
   toolName: string;
-  args: Record<string, JsonValue>;
-  dryRun: boolean;
+  /** Raw arguments as proposed (may be malformed). */
+  args: unknown;
+  callId?: string;
+  sessionId?: string;
+  /** Correlation id of the user turn (logs only). */
+  turnId?: string;
+  /** Model that proposed the call (logs only; never affects authorization). */
+  modelId?: string;
+  requestedBy?: "model" | "user" | "system";
 }
+
+export type ToolResultStatus =
+  | "success"
+  | "tool_error"
+  | "timeout"
+  | "denied"
+  | "approval_required"
+  | "invalid_arguments"
+  | "dry_run_simulated"
+  | "skipped";
 
 export interface ToolInvocationResult {
   ok: boolean;
+  status: ToolResultStatus;
   toolName: string;
-  output?: JsonValue;
+  callId?: string;
+  /** Normalized textual output (success or tool-reported error text). */
+  output?: string;
+  /** Structured output when the tool provided one. */
+  structured?: JsonValue;
   error?: string;
-  /** True when result was simulated under dry-run. */
+  validationErrors?: string[];
+  permission?: PermissionDecision;
+  /** Task-state equivalent for approval_required results (Phase 3 Task Manager). */
+  taskState?: "AWAITING_APPROVAL";
+  /** True if the executor was actually invoked. */
+  executed: boolean;
   dryRun: boolean;
+  latencyMs: number;
 }
 
-/**
- * Orchestrates lookup → permission → invoke (native or MCP).
- * Phase 0: interface + stub that always fails closed.
- */
+/** Output produced by an executor before normalization. */
+export interface ToolExecutionOutput {
+  isError: boolean;
+  content: string;
+  structured?: JsonValue;
+}
+
+/** Executes an already-authorized tool. Implemented by MCP gateway / native tools. */
+export interface ToolExecutor {
+  execute(
+    tool: ToolDefinition,
+    args: Record<string, JsonValue>,
+    options: { signal: AbortSignal; timeoutMs: number },
+  ): Promise<ToolExecutionOutput>;
+}
+
 export interface ToolOrchestrator {
   invoke(request: ToolInvocationRequest): Promise<ToolInvocationResult>;
 }
 
-export class StubToolOrchestrator implements ToolOrchestrator {
-  constructor(
-    private readonly registry: ToolRegistry,
-    private readonly permissions: PermissionEngine,
-  ) {}
+export interface DefaultToolOrchestratorOptions {
+  registry: ToolRegistry;
+  permissions: PermissionEngine;
+  executors: Partial<Record<ToolDefinition["source"], ToolExecutor>>;
+  validator?: ArgumentValidator;
+  logger?: Logger;
+  timeoutMs?: number;
+  /** When true, tools with risk > 0 are simulated instead of executed. */
+  dryRun?: boolean;
+}
+
+class ToolTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`tool timed out after ${ms}ms`);
+    this.name = "ToolTimeoutError";
+  }
+}
+
+export class DefaultToolOrchestrator implements ToolOrchestrator {
+  private readonly validator: ArgumentValidator;
+  private readonly logger: Logger;
+  private readonly timeoutMs: number;
+  private readonly dryRun: boolean;
+
+  constructor(private readonly options: DefaultToolOrchestratorOptions) {
+    this.validator = options.validator ?? new AjvArgumentValidator();
+    this.logger = options.logger ?? silentLogger;
+    this.timeoutMs = options.timeoutMs ?? 10_000;
+    this.dryRun = options.dryRun ?? false;
+  }
 
   async invoke(request: ToolInvocationRequest): Promise<ToolInvocationResult> {
-    const tool = this.registry.get(request.toolName);
-    if (!tool) {
-      return {
-        ok: false,
-        toolName: request.toolName,
-        error: `unknown tool: ${request.toolName}`,
-        dryRun: request.dryRun,
-      };
-    }
+    const started = Date.now();
+    const base = { toolName: request.toolName, callId: request.callId, dryRun: this.dryRun };
+    const finish = (r: Omit<ToolInvocationResult, "latencyMs" | keyof typeof base>): ToolInvocationResult => {
+      const result: ToolInvocationResult = { ...base, ...r, latencyMs: Date.now() - started };
+      this.logResult(request, result);
+      return result;
+    };
 
-    // Permission check is mandatory even in the stub.
-    const decision = await this.permissions.evaluate({
-      taskId: request.taskId,
+    // 1. Authorization FIRST (ADR-012): the Permission Engine judges every
+    //    request, including unknown tool names, before anything else happens.
+    const tool = this.options.registry.get(request.toolName);
+    const permission = await this.options.permissions.evaluate({
       toolName: request.toolName,
-      riskLevel: tool.riskLevel,
-      autonomyLevel: 0,
-      dryRun: request.dryRun,
+      registered: tool !== undefined,
+      riskLevel: tool?.riskLevel,
+      riskClassified: tool ? (tool.riskClassified ?? tool.source === "native") : false,
+      requestedBy: request.requestedBy ?? "model",
+      dryRun: this.dryRun,
+      sessionId: request.sessionId,
     });
 
-    if (decision.kind === "deny") {
-      return {
+    if (permission.kind === "deny" || !tool) {
+      return finish({ ok: false, status: "denied", executed: false, permission, error: permission.reason });
+    }
+    if (permission.kind === "require_approval") {
+      return finish({
         ok: false,
-        toolName: request.toolName,
-        error: decision.reason,
-        dryRun: request.dryRun,
-      };
+        status: "approval_required",
+        taskState: "AWAITING_APPROVAL",
+        executed: false,
+        permission,
+        error: `${permission.reason}. No interactive approval in Phase 1 (see IDEA-005); not executed.`,
+      });
     }
 
-    if (decision.kind === "require_approval") {
-      return {
+    // 2. Argument validation (only for authorized calls).
+    const validation = this.validator.validate(tool, request.args);
+    if (!validation.ok) {
+      return finish({
         ok: false,
-        toolName: request.toolName,
-        error: `approval required: ${decision.reason}`,
-        dryRun: request.dryRun,
-      };
+        status: "invalid_arguments",
+        executed: false,
+        permission,
+        error: "arguments failed schema validation",
+        validationErrors: validation.errors,
+      });
+    }
+    const args = request.args as Record<string, JsonValue>;
+
+    if (this.dryRun && tool.riskLevel > 0) {
+      return finish({
+        ok: true,
+        status: "dry_run_simulated",
+        executed: false,
+        permission,
+        output: `[dry-run] ${tool.name} would be called with the validated arguments; no side effects performed.`,
+      });
     }
 
-    // Phase 0: no real execution.
-    return {
-      ok: false,
-      toolName: request.toolName,
-      error: "StubToolOrchestrator: execution not implemented until Phase 2",
-      dryRun: request.dryRun,
-    };
+    const executor = this.options.executors[tool.source];
+    if (!executor) {
+      return finish({
+        ok: false,
+        status: "tool_error",
+        executed: false,
+        permission,
+        error: `no executor configured for source "${tool.source}"`,
+      });
+    }
+
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new ToolTimeoutError(this.timeoutMs));
+        }, this.timeoutMs);
+      });
+      const execution = executor.execute(tool, args, { signal: controller.signal, timeoutMs: this.timeoutMs });
+      execution.catch(() => undefined); // avoid unhandled rejection if timeout wins
+      const out = await Promise.race([execution, timeout]);
+
+      if (out.isError) {
+        return finish({
+          ok: false,
+          status: "tool_error",
+          executed: true,
+          permission,
+          output: out.content,
+          error: out.content || "tool reported an error",
+        });
+      }
+      return finish({
+        ok: true,
+        status: "success",
+        executed: true,
+        permission,
+        output: out.content,
+        structured: out.structured,
+      });
+    } catch (err) {
+      if (err instanceof ToolTimeoutError) {
+        return finish({ ok: false, status: "timeout", executed: true, permission, error: err.message });
+      }
+      return finish({
+        ok: false,
+        status: "tool_error",
+        executed: true,
+        permission,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private logResult(request: ToolInvocationRequest, result: ToolInvocationResult): void {
+    const level = result.ok ? "info" : result.status === "denied" || result.status === "approval_required" ? "warn" : "error";
+    this.logger.log(level, "tool.invocation", {
+      sessionId: request.sessionId,
+      turnId: request.turnId,
+      model: request.modelId,
+      tool: result.toolName,
+      args: toJsonValue(request.args),
+      permissionDecision: result.permission?.kind,
+      permissionReason: result.permission?.reason,
+      status: result.status,
+      latencyMs: result.latencyMs,
+      error: result.error,
+      fields: result.validationErrors ? { validationErrors: result.validationErrors } : undefined,
+    });
+  }
+}
+
+function toJsonValue(value: unknown): JsonValue {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
+  } catch {
+    return "[unserializable]";
   }
 }

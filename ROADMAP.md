@@ -2,7 +2,7 @@
 
 Phases are sequential by dependency. Ideas in [AGENT_IDEAS.md](./AGENT_IDEAS.md) do **not** auto-enter a phase.
 
-## Phase 0 — Architecture (**in progress**)
+## Phase 0 — Architecture (**complete**)
 
 Document target architecture, decisions, and interface skeleton. No runnable agent.
 
@@ -14,17 +14,18 @@ Document target architecture, decisions, and interface skeleton. No runnable age
 - [x] Smoke tests pass
 - [x] Repo remains private; no secrets committed
 
-## Phase 1 — Minimum Viable Agent (**planned**)
+## Phase 1 — Minimum Viable Agent (**implemented; in owner review** — PR `phase-1-vertical-slice`)
 
-Local model response first, then one MCP tool.
+Local model response first, then one MCP tool. Bounded to a single tool round of at most 3 calls (ADR-011).
 
 **Success criteria**
 
-- [ ] `ModelProvider` implementation for local Ollama (or equivalent)
-- [ ] Agent can produce a single non-tool text response end-to-end
-- [ ] One MCP server connected via gateway; one tool listed and callable under Permission Engine
-- [ ] Autonomy default remains 0; dry-run supported
-- [ ] Tests cover happy path + permission deny
+- [x] `ModelProvider` implementation for local Ollama (`OllamaProvider`, ADR-007)
+- [x] Agent can produce a single non-tool text response end-to-end (`npm run vanta -- --no-tools "..."`)
+- [x] One MCP server connected via gateway; one tool listed and callable under Permission Engine (`get_time`, LEVEL 0)
+- [x] Autonomy default remains 0; dry-run supported
+- [x] Tests cover happy path + permission deny (plus malformed arguments, tool failures, timeouts, tool-call cap)
+- [ ] Verified by the owner against real Ollama on Raspberry Pi 5
 
 ## Phase 2 — Tool System (**planned**)
 

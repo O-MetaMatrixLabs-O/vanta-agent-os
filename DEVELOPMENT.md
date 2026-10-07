@@ -11,7 +11,7 @@ npm test
 npm run typecheck
 ```
 
-Requirements: **Node.js 20+** (see ADR-003 — Proposed). npm is the default package manager for Phase 0.
+Requirements: **Node.js 20+** (ADR-003, accepted). npm is the package manager. Use **npm ≥10** when adding or upgrading dependencies (`npx npm@10 install <pkg>`), because Debian's npm 9.2 hits an arborist bug (ADR-013). Runtime dependencies are pinned exactly.
 
 ## Conventions
 
@@ -49,6 +49,24 @@ Requirements: **Node.js 20+** (see ADR-003 — Proposed). npm is the default pac
 
 Apache-2.0 is the current license (ADR-002). If an alternative is preferred later, record a superseding ADR and update LICENSE / README / package.json.
 
-## Phase 0 vs Phase 1
+## Layout & dependency rules (Phase 1)
 
-Phase 0 = interfaces + docs. Do not add real model HTTP clients or MCP connections until Phase 1 kickoff after ADR-003 confirmation.
+- `src/cli.ts` is the composition root. It is the only place (besides the `src/index.ts` re-export) that may import concrete providers such as `model/providers/ollama.ts`.
+- `src/core/runtime.ts` depends on the `ModelProvider`, `ToolRegistry`, and `ToolOrchestrator` interfaces only.
+- `src/tools/permissions.ts` imports only `core/types` (and optionally `core/task`).
+- `tests/architecture.test.ts` enforces these rules. Keep it green.
+- New MCP servers need a local risk classification per tool. Unclassified tools are always denied (ADR-012).
+- Autonomy defaults to 0, where every tool call needs approval. Tests that need execution must elevate explicitly inside the test.
+- Each user turn is bounded: ≤2 model calls, ≤3 tool calls (ADR-011). Do not add loops before Phase 4.
+
+## Scripts
+
+| Script | Purpose |
+|---|---|
+| `npm run vanta -- "prompt"` | Run the CLI from source (tsx) |
+| `npm run build` / `npm start` | Compile to `dist/` / run compiled CLI |
+| `npm test` | Hermetic test suite |
+| `npm run test:live` | Opt-in live Ollama tests (`VANTA_LIVE_OLLAMA=1`) |
+| `npm run typecheck` | Type-check src and tests |
+
+No linter is configured yet.

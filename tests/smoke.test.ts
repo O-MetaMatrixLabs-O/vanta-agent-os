@@ -1,67 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { getPhaseInfo, loadConfigFromEnv, redactSecrets } from "../src/index.js";
-import { InMemoryToolRegistry } from "../src/tools/registry.js";
-import { StubPermissionEngine } from "../src/tools/permissions.js";
+import { getPhaseInfo, loadConfigFromEnv, MAX_TOOL_CALLS_HARD_CAP, redactSecrets } from "../src/index.js";
 import { TaskStatus } from "../src/core/task.js";
+import { InMemoryToolRegistry } from "../src/tools/registry.js";
 
-describe("Phase 0 smoke", () => {
-  it("reports Phase 0 architecture status", () => {
-    const info = getPhaseInfo();
-    expect(info.phase).toBe(0);
-    expect(info.name).toBe("Architecture");
+describe("smoke", () => {
+  it("reports Phase 1 status", () => {
+    expect(getPhaseInfo()).toMatchObject({ phase: 1 });
   });
 
   it("loads safe default config from empty env", () => {
     const cfg = loadConfigFromEnv({});
-    expect(cfg.autonomyLevel).toBe(0);
-    expect(cfg.dryRun).toBe(true);
-    expect(cfg.modelEndpoint).toContain("127.0.0.1");
+    expect(cfg).toMatchObject({
+      autonomyLevel: 0,
+      dryRun: true,
+      modelEndpoint: "http://127.0.0.1:11434",
+      modelName: "llama3.2",
+      toolDenylist: [],
+      maxToolCallsPerTurn: MAX_TOOL_CALLS_HARD_CAP,
+    });
+    expect(cfg.toolAllowlist).toBeUndefined();
+  });
+
+  it("parses allow/deny lists and clamps the tool-call cap", () => {
+    const cfg = loadConfigFromEnv({ VANTA_TOOL_ALLOWLIST: "get_time, x", VANTA_TOOL_DENYLIST: "y", VANTA_MAX_TOOL_CALLS: "50" });
+    expect(cfg.toolAllowlist).toEqual(["get_time", "x"]);
+    expect(cfg.toolDenylist).toEqual(["y"]);
+    expect(cfg.maxToolCallsPerTurn).toBe(3);
   });
 
   it("redacts secret-looking keys", () => {
-    const out = redactSecrets({
-      api_key: "super-secret",
-      modelName: "llama",
-    });
-    expect(out.api_key).toBe("[REDACTED]");
-    expect(out.modelName).toBe("llama");
+    expect(redactSecrets({ api_key: "s", modelName: "llama" })).toEqual({ api_key: "[REDACTED]", modelName: "llama" });
   });
 
-  it("registers tools and filters by risk", () => {
-    const registry = new InMemoryToolRegistry();
-    registry.register({
-      name: "read_file",
-      description: "Read a local file",
-      parameters: { type: "object" },
-      riskLevel: 0,
-      source: "native",
-    });
-    registry.register({
-      name: "delete_file",
-      description: "Delete a local file",
-      parameters: { type: "object" },
-      riskLevel: 2,
-      source: "native",
-    });
-    expect(registry.listByRisk(0)).toHaveLength(1);
-    expect(registry.listByRisk(2)).toHaveLength(2);
+  it("registry rejects duplicate names and filters by risk", () => {
+    const r = new InMemoryToolRegistry();
+    r.register({ name: "a", description: "", parameters: {}, riskLevel: 0, source: "native" });
+    r.register({ name: "b", description: "", parameters: {}, riskLevel: 2, source: "native" });
+    expect(() => r.register({ name: "a", description: "", parameters: {}, riskLevel: 0, source: "native" })).toThrow();
+    expect(r.listByRisk(0).map((t) => t.name)).toEqual(["a"]);
   });
 
-  it("permission engine requires approval above autonomy", async () => {
-    const engine = new StubPermissionEngine();
-    const decision = await engine.evaluate({
-      taskId: "t1",
-      toolName: "delete_file",
-      riskLevel: 2,
-      autonomyLevel: 0,
-      dryRun: false,
-    });
-    expect(decision.kind).toBe("require_approval");
-  });
-
-  it("exposes TaskStatus lifecycle enums", () => {
+  it("exposes TaskStatus lifecycle enums (Phase 3 placeholder)", () => {
     expect(TaskStatus.CREATED).toBe("CREATED");
-    expect(TaskStatus.COMPLETED).toBe("COMPLETED");
-    expect(TaskStatus.FAILED).toBe("FAILED");
   });
 });

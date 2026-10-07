@@ -40,11 +40,11 @@ Cross-cutting: **Permission Engine**, **Task Manager**, **Memory**, **Identity**
 
 ### Agent Core
 
-Central coordinator. Accepts goals, creates tasks, runs bounded steps, consults the model for planning / tool-call proposals, and never executes tools without Permission Engine approval. Phase 0 exposes `AgentCore` interfaces and a `StubAgentCore` that throws until Phase 1+.
+Central coordinator. Accepts goals, creates tasks, runs bounded steps, consults the model for planning / tool-call proposals, and never executes tools without Permission Engine approval. `AgentCore`/`StubAgentCore` remain Phase 3 placeholders. Phase 1's bounded per-turn behavior lives in `VantaRuntime` (`src/core/runtime.ts`).
 
 ### Model Abstraction
 
-`ModelProvider` interface: `generate`, optional `stream`, structured output, tool-call proposals, `capabilities()`, and typed `ModelError`. Implementations (Ollama first) arrive in Phase 1.
+`ModelProvider` interface: `generate`, optional `stream`, structured output, tool-call proposals, `capabilities()`, and typed `ModelError`. Phase 1 implements `OllamaProvider` (ADR-007). Streaming is still optional and not yet implemented.
 
 ### Model Router
 
@@ -52,7 +52,7 @@ Selects a provider by capability, locality, latency, or cost. Stub in Phase 0; r
 
 ### MCP Gateway
 
-First-class tool boundary via Model Context Protocol. Connect / disconnect servers, list tools, call tools. Maps MCP tools into the Tool Registry with risk metadata. Stub in Phase 0; first real connection in Phase 1.
+First-class tool boundary via Model Context Protocol. Connect / disconnect servers, list tools, call tools. Maps MCP tools into the Tool Registry with risk metadata. Phase 1 implements `SdkMcpGateway` (official SDK 1.32.1, stdio; ADR-008) and connects one in-repo read-only server (ADR-009). Risk comes from local config, never from server hints.
 
 ### Tool Registry (risk LEVEL 0–4)
 
@@ -68,11 +68,19 @@ Registry catalogs tools; it does not execute them.
 
 ### Permission Engine
 
-Owns authorization. Inputs: tool risk, autonomy level, dry-run, task context, policy. Outputs: `allow` | `deny` | `require_approval`. **The model never self-authorizes.** See ADR-005.
+Owns authorization. Inputs: tool name, whether it is registered, locally assigned risk and whether it was classified, configured autonomy level, allow/deny lists, dry-run. Outputs: `allow` | `deny` | `require_approval`, each with a rule id and reason. **The model never self-authorizes.** The engine imports only core primitive types. It has no knowledge of models, providers, MCP, or executors. See ADR-005 and ADR-012.
 
 ### Tool Orchestrator
 
-Lookup → permission → invoke (native or MCP). Fail closed on unknown tools or denied permissions. Dry-run returns simulated results without side effects.
+Fixed, intentional pipeline (ADR-012 addendum, 2026-10-07):
+
+1. **Tool identification**: look up the proposed name in the registry. Unknown names continue to step 2 as `registered: false`.
+2. **Permission/risk evaluation**: the Permission Engine evaluates registration, deny/allow lists, local risk classification, and autonomy level.
+3. **Authorization decision**: `deny` → status `denied`; `require_approval` → status `approval_required` (task-state equivalent `AWAITING_APPROVAL`); only `allow` continues.
+4. **Argument/schema validation**: ajv against the tool's JSON Schema; a failure returns status `invalid_arguments` with `validationErrors`.
+5. **Tool execution**: with a timeout (or `dry_run_simulated` for allowed tools with risk > 0 in dry-run), then normalization to `success` / `tool_error` / `timeout`.
+
+Authorization is the gate. Syntactically valid arguments never cause execution on their own, and validation runs only for authorized calls. As a result, at autonomy 0 a malformed request returns `approval_required` rather than `invalid_arguments`. The orchestrator fails closed: unknown tools and denied calls never reach validation or execution.
 
 ### Task Manager lifecycle
 
@@ -123,17 +131,19 @@ Actions classified as **read** / **write** / **destructive** / **external**, ali
 
 ### Dry-run
 
-Global or per-invocation. Permission Engine may auto-allow dry-run; Orchestrator must not perform side effects. Default `VANTA_DRY_RUN=true` in `.env.example`.
+Global flag (`VANTA_DRY_RUN`, default `true`). Dry-run **does not bypass** the Permission Engine. When the policy allows a tool with risk > 0, the Orchestrator returns a `dry_run_simulated` result and performs no side effects. Allowed LEVEL 0 read-only tools still execute (ADR-012).
 
 ### HITL autonomy LEVEL 0–4
 
-| Level | Behavior |
-|-------|----------|
-| 0 | Confirm every tool call (default) |
-| 1 | Auto-approve risk ≤ 0 |
-| 2 | Auto-approve risk ≤ 1 |
-| 3 | Auto-approve risk ≤ 2 |
-| 4 | Full autonomy — not recommended for production |
+Autonomy level and tool risk level are **separate concepts** (ADR-012, revised 2026-10-07). Being risk LEVEL 0 never authorizes a tool on its own.
+
+| Autonomy | Behavior |
+|----------|----------|
+| 0 (default) | **Manual confirmation required for every tool call, regardless of risk.** Phase 1 has no approval channel, so the call returns `approval_required` (AWAITING_APPROVAL) and is not executed. |
+| N = 1–4 | Classified tools with risk ≤ N are allowed. Risk > N is **denied**. |
+| any | Unknown or unclassified tools are **denied**. Denylist/allowlist always apply. |
+
+Configured via `VANTA_AUTONOMY_LEVEL`. To run the risk-0 `get_time` demo, you must elevate explicitly (`VANTA_AUTONOMY_LEVEL=1`).
 
 Configured via `VANTA_AUTONOMY_LEVEL`.
 
@@ -146,4 +156,20 @@ Configured via `VANTA_AUTONOMY_LEVEL`.
 
 ## Phase 0 deliverable boundary
 
-This phase ships **docs + TypeScript interfaces/stubs + smoke tests**. No real model calls, no real MCP connections, no autonomous loop.
+Phase 0 shipped **docs + TypeScript interfaces/stubs + smoke tests**, with no real model calls, MCP connections, or autonomous loop.
+
+## Phase 1 implementation (vertical slice)
+
+```
+src/cli.ts  (composition root: the ONLY place concrete classes are chosen)
+  ├─ model/providers/ollama.ts ──implements──▶ model/types.ts (ModelProvider)
+  ├─ mcp/client.ts (SdkMcpGateway) ──implements──▶ tools/orchestrator.ts (ToolExecutor)
+  │     └─ spawns mcp/servers/time-server-stdio.ts (get_time, LEVEL 0) over stdio
+  ├─ tools/permissions.ts (PolicyPermissionEngine) ──imports──▶ core/types.ts only
+  ├─ tools/orchestrator.ts ──uses──▶ registry, validation (ajv), PermissionEngine, ToolExecutor
+  └─ core/runtime.ts (VantaRuntime) ──uses──▶ ModelProvider + ToolRegistry + ToolOrchestrator interfaces
+```
+
+Turn flow (ADR-011): user → runtime → model (tools advertised) → ≤3 proposed calls, each going **lookup → permission → validate → execute (timeout) → normalize** → model again **without tools** → answer. Unknown tools (denied by the engine), invalid arguments, denials, approval-required, tool errors, MCP `isError`, and timeouts all come back as structured `ToolInvocationResult`s. The runtime feeds them back to the model; nothing crashes the turn.
+
+Divergences from the conceptual diagram in Phase 1: there is no Gateway layer yet (the CLI talks to the runtime directly), no Model Router (the runtime takes one `ModelProvider`), and no Task Manager (`AgentCore` remains a Phase 3 stub). These are intentional scope limits, not design changes.
