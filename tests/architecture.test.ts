@@ -18,7 +18,10 @@ function files(dir: string): string[] {
 
 function imports(file: string): string[] {
   const src = readFileSync(file, "utf8");
-  return [...src.matchAll(/(?:import|export)[^'"]*from\s+["']([^"']+)["']/g)].map((m) => m[1]!);
+  const fromImports = [...src.matchAll(/(?:import|export)[^'"]*from\s+["']([^"']+)["']/g)].map((m) => m[1]!);
+  const sideEffect = [...src.matchAll(/^\s*import\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+  const dynamic = [...src.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]!);
+  return [...fromImports, ...sideEffect, ...dynamic];
 }
 
 describe("architecture boundaries", () => {
@@ -204,12 +207,13 @@ describe("Stage 1 architecture (scoped approvals data model)", () => {
     }
   });
 
-  it("A-4 nothing outside security/ imports the Stage 1 modules (no wiring yet)", () => {
+  it("A-4 only security/approval-context.ts consumes the Stage 1 modules; nothing outside security/ imports them (D-10)", () => {
+    const CTX = join(SRC, "security", "approval-context.ts");
     for (const f of files(SRC).filter((f) => !f.startsWith(join(SRC, "security")))) {
-      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types)\.js$/);
+      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context)\.js$/);
     }
-    for (const f of files(join(SRC, "security")).filter((f) => !NEW.includes(f))) {
-      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types)\.js$/);
+    for (const f of files(join(SRC, "security")).filter((f) => !NEW.includes(f) && f !== CTX)) {
+      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context)\.js$/);
     }
   });
 
@@ -220,5 +224,78 @@ describe("Stage 1 architecture (scoped approvals data model)", () => {
 
   it("A-6 canonicalization has no crypto dependency", () => {
     expect(imports(join(SRC, "security", "canonicalization.ts")).filter((i) => /crypto/.test(i))).toEqual([]);
+  });
+});
+
+describe("Stage 2 architecture (Permission Engine integration)", () => {
+  const CTX = join(SRC, "security", "approval-context.ts");
+  const APPROVAL_MODULES = [
+    ...["canonicalization", "hashing", "policy-fingerprint", "approval-types", "approval-context"].map((n) => join(SRC, "security", `${n}.ts`)),
+  ];
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it("S2-1 no second authority: only tools/permissions.ts constructs allow_with_approval; security/, tasks/, cli* never construct any decision", () => {
+    const producers = files(SRC).filter((f) => /kind\s*:\s*["']allow_with_approval["']/.test(strip(readFileSync(f, "utf8"))));
+    expect(producers.map((f) => relative(SRC, f))).toEqual([join("tools", "permissions.ts")]);
+    const nonAuth = [
+      ...files(join(SRC, "security")),
+      ...files(join(SRC, "tasks")),
+      ...files(SRC).filter((f) => /(^|\/)cli(-task)?\.ts$/.test(relative(SRC, f))),
+    ];
+    for (const f of nonAuth) {
+      const src = strip(readFileSync(f, "utf8"));
+      expect(src, relative(SRC, f)).not.toMatch(/kind\s*:\s*["'](allow|deny|require_approval|allow_with_approval)["']/);
+    }
+  });
+
+  it("S2-2 approval modules never value-import tools/permissions or construct/return PermissionDecision", () => {
+    for (const f of APPROVAL_MODULES) {
+      const src = readFileSync(f, "utf8");
+      const valueImports = [...src.matchAll(/^import\s+(?!type)[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+      expect(valueImports.filter((i) => /permissions/.test(i)), relative(SRC, f)).toEqual([]);
+      expect(strip(src), relative(SRC, f)).not.toMatch(/PermissionDecision|\.evaluate(Sync)?\s*\(/);
+    }
+  });
+
+  it("S2-3 orchestrator fail-closed gate: only permission.kind === allow can reach executor.execute (D-4)", () => {
+    const orch = strip(readFileSync(join(SRC, "tools", "orchestrator.ts"), "utf8"));
+    const guardIdx = orch.search(/permission\.kind\s*!==\s*["']allow["']/);
+    const execIdx = orch.search(/executor\.execute\s*\(/);
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(execIdx).toBeGreaterThan(guardIdx);
+  });
+
+  it("S2-4 approval/context modules never execute tools, dispatch, or touch orchestrator/executors", () => {
+    for (const f of APPROVAL_MODULES) {
+      const src = strip(readFileSync(f, "utf8"));
+      expect(src, relative(SRC, f)).not.toMatch(/\.(execute|invoke|dispatch|resume|consume)\s*\(|callTool|onDispatch|ToolExecutor|DefaultToolOrchestrator/);
+      for (const i of imports(f)) {
+        expect(i, `${relative(SRC, f)} -> ${i}`).not.toMatch(/orchestrator|mcp\/|tasks\/|cli/);
+      }
+    }
+  });
+
+  it("S2-5 no autonomy elevation or ceiling mutation API in src/", () => {
+    for (const f of files(SRC)) {
+      const rel = relative(SRC, f);
+      const src = strip(readFileSync(f, "utf8"));
+      // No setter or mutation of autonomyLevel or approvalMaxRisk on any object.
+      expect(src, rel).not.toMatch(/\.autonomyLevel\s*=|\.approvalMaxRisk\s*=|setAutonomy|elevateAutonomy|setApprovalMaxRisk/);
+    }
+  });
+
+  it("S2-6 Permission Engine still imports only core/types and never references idempotency", () => {
+    expect(imports(join(SRC, "tools", "permissions.ts"))).toEqual(["../core/types.js"]);
+    expect(readFileSync(join(SRC, "tools", "permissions.ts"), "utf8")).not.toMatch(/idempot/i);
+  });
+
+  it("S2-7 approval-context.ts has no crypto import and imports only security/ siblings and type-only core/tools", () => {
+    const src = readFileSync(CTX, "utf8");
+    for (const i of imports(CTX)) {
+      expect(i).not.toMatch(/crypto/);
+      expect(i).toMatch(/^\.\/[a-z-]+\.js$|^\.\.\/tools\/(registry|permissions)\.js$|^\.\.\/core\/types\.js$/);
+    }
+    const valueImports = [...src.matchAll(/^import\s+(?!type)[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+    expect(valueImports.filter((i) => i.startsWith("../"))).toEqual([]);
   });
 });

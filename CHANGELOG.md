@@ -8,6 +8,16 @@ once releases begin.
 
 ## [Unreleased]
 
+### Stage 2 — Scoped Approvals Permission Engine integration (ADR-017, D-1…D-10)
+
+- **Added:** `src/security/approval-context.ts` (`buildAuthorizationRequest`, `toApprovalContext`, `AuthorizationRequest`, `FrozenToolView`).
+- **Changed:**
+  - `src/tools/permissions.ts`: additive `allow_with_approval` (`scoped_approval`), eligibility checks, risk ceiling from frozen policy (default 2, clamped [0, 3], risk 4 never), candidate validation (state GRANTED, expiry, identity, binding hash, D-6 extra checks). Still imports only `core/types`.
+  - `src/tools/orchestrator.ts`: fail-closed gate so only `permission.kind === "allow"` executes (`allow_with_approval` → `approval_required` until Stage 4).
+  - `src/security/policy-snapshot.ts` & `src/security/setup.ts`: `PolicySnapshot.approvalMaxRisk` (default 2, clamped [0, 3]) passed into PE.
+- **Added (tests):** `tests/security/{permission-approval,approval-context}.test.ts` (SA-25…SA-36, SA-64…SA-71, 1200-case vendored ADR-012 byte-identity, D-4 orchestrator gate, D-6 checks, D-8 classification agreement, seeded property tests); `tests/architecture.test.ts` (A-4 refined per D-10, S2-1…S2-7 added, side-effect/dynamic import detection hardened).
+- **Not changed:** no-approval behavior (byte-identical), `src/tasks/**`, CLI, `src/index.ts`, Stage 1 modules and frozen vectors, ADRs, A4 runtime deviations, dependencies.
+
 ### Stage 1 — Scoped Approvals data model + canonicalization (ADR-017, 2026-10-07)
 
 - **Added:** `src/security/canonicalization.ts` (`vanta-jcs-v1`, `parseStrictJson`), `src/security/hashing.ts` (domain-separated SHA-256), `src/security/policy-fingerprint.ts` (minimal policy projection + fingerprint), `src/security/approval-types.ts` (envelope, binding hash, schema hash, provenance labels, nonce, pure lifecycle table).

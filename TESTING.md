@@ -121,6 +121,20 @@ Mutation checks (2026-10-07): 13 injected violations (a PE or orchestrator const
 
 Mutation checks (2026-10-07): 10 injected violations (no surrogate check, no 2^53 check, `localeCompare` key sort, projection field dropped, dry-run added to the projection, `attempt` dropped from the envelope, domain tag changed, `canonicalize` imported in `src/` (static, side-effect and dynamic forms), `parseStrictJson` replaced with `JSON.parse`, envelope not frozen) were each caught, then reverted.
 
+### Stage 2 Scoped Approvals Permission Engine integration tests (ADR-017)
+
+| Item | Test |
+|---|---|
+| SA-64…SA-71: hard denials win, risk 4 never approvable, ceiling default 2 / clamp 3 / from PE policy only, autonomy immutability, no retries | `security/permission-approval.test.ts` |
+| SA-25…SA-36: task/step/attempt identity, binding hash mismatch, expiry boundary (`now >= expiresAt`), non-GRANTED states, autonomy `allow` ignores approval, `risk_exceeds_autonomy` base deny unchanged (D-9) | `security/permission-approval.test.ts` |
+| Fail-closed matrix: dry-run, `simulated:*` provenance, `recomputedBindingHash: null`, D-6 checks (TTL ≤ 24 h, 64-hex hash, integer attempt ≥ 1), malformed inputs | `security/permission-approval.test.ts` |
+| D-4 orchestrator fail-closed gate: only `allow` executes; `allow_with_approval`, `require_approval`, `deny`, unknown kinds never execute or dispatch | `security/permission-approval.test.ts` |
+| 1200-case vendored ADR-012 parity (byte-identical no-approval behavior) + 500 seeded single-field mutation property tests | `security/permission-approval.test.ts` |
+| Frozen vectors end-to-end through `buildAuthorizationRequest`, deep-frozen `AuthorizationRequest` & `FrozenToolView` (D-5, D-7), Q6 unrepresentable args/schema, D-8 native classification agreement across orchestrator/projection/metadata | `security/approval-context.test.ts` |
+| A-4 refined (D-10: `approval-context.ts` sole Stage 1 consumer); S2-1…S2-7 (no second authority, approval code never returns `PermissionDecision`, orchestrator gate, no tool execution in approval code, no autonomy/ceiling setters, PE imports only `core/types`) | `architecture.test.ts` |
+
+Mutation checks: 13 injected violations (orchestrator fall-through, PE side-effect/value importing `security/`, caller raising ceiling, PE ignoring denylist, risk-4 guard + clamp loosened, expiry `>` vs `>=`, attempt equality dropped, hash check skipped, state accepting PENDING, simulated provenance check dropped, extra Stage 1 consumer, approval module constructing a decision literal, builder returning mutable caller args) were each caught, then reverted.
+
 ### Phase 2.1 hardening tests (ADR-015)
 
 | Item | Test (`tasks/hardening.test.ts`) |
