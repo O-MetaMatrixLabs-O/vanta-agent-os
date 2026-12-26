@@ -8,6 +8,17 @@ once releases begin.
 
 ## [Unreleased]
 
+### Stage 5 — Provenance hardening & ADR-017 §8 authorization audit (ADR-017 complete, S5-D1…S5-D5)
+
+- **Fixed (transitive simulated taint, S5-D1):** Added `isStepTaintedBySimulation` (`simulated || usedSimulatedInput`) in `src/tasks/engine.ts`, updated `usesSimulatedInput` for both `$fromStep` tool chains and model steps consuming prior simulated outputs, and wired it at all three provenance call sites. Prevents 2-hop+ dry-run taint bypasses across tool and model steps with zero changes to Stage 1 `approval-types.ts` or frozen vectors.
+- **Added (`src/security/audit.ts`, S5-D2):** Pure, decision-free audit helper computing domain-separated `argHash` (`SHA-256("vanta-args-v1\n" || canonicalize(args))`, fail-closed `null` on unrepresentable args) and deep-frozen `AuthorizationAuditRecord` (`decision`, `rule`, `reason`, `riskLevel`, `autonomyLevel`, `approvalMaxRisk`, `policyFingerprint`, `tool` metadata + `schemaHash`, `argHash`, `provenance`, `approvalId | null`, `bindingHash | null`), wired via `ApprovalRequestBuilder.buildAudit` from `src/cli.ts`.
+- **Changed (S5-D3, S5-D4):**
+  - `src/tasks/types.ts`: added `AuthorizationAuditTool`, `AuthorizationAuditRecord`, optional `authorization?` on `step_dispatched` and `step_finished`, and optional `lastAuthorization?` on `StepRecord` with backward-compatible replay of pre-Stage-5 logs.
+  - `src/tasks/engine.ts`: attaches `authorization` to every tool `step_dispatched` and undispatched tool `step_finished` (`require_approval`, `deny`, `invalid_arguments`, `dry_run_simulated`, pre-dispatch error/cancel) without raw `args` or duplicated approver identity; emits flat `task.authorization` telemetry via `Logger` (avoiding key `"authorization"` in `fields` so `logger.ts` `SECRET_KEY_PATTERN` never redacts it).
+  - `src/cli-task.ts`: displays a compact `\uXXXX`-escaped `auth:` line in `task status` when `lastAuthorization` is present.
+- **Added (tests, S5-D5 — 86/86 ADR-017 coverage):** `tests/tasks/provenance-audit.test.ts` (`argHash`, `buildAuthorizationAudit` freeze/null-scoping, `SA-72…SA-77`, `SA-80`, `SA-81`, `SA-85`, transitive 2-hop/3-hop taint across tool+model steps, `events.jsonl` join on `approvalId`, flat `task.authorization` telemetry non-redaction, pre-Stage-5 replay); `tests/architecture.test.ts` (`A-4` narrow update for `audit.ts` + `S5-1…S5-4`).
+- **Not changed:** Stage 1/2 security modules & frozen vectors, `src/tools/**`, `src/core/runtime.ts`, `src/observability/logger.ts`, `docs/adr/**`, dependencies.
+
 ### Stage 4 — ADR-014 A4 conformance & Scoped Approvals atomic consumption/execution (ADR-017, S4-D1…S4-D6)
 
 - **Fixed (ADR-014 A4 conformance, blocker B4):** Removed all three post-dispatch idempotency deviations in `src/tasks/engine.ts` (`recover`, `classifyTool` cancel, `classifyTool` timeout/exception). Any unknown outcome after `step_dispatched` now enters `BLOCKED` (`outcomeUnknown: true`) regardless of tool idempotency.
