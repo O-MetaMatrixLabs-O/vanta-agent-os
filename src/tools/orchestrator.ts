@@ -182,6 +182,18 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
         error: `${permission.reason}. No approval mechanism exists yet; not executed. Changing autonomy is configuration, not approval.`,
       });
     }
+    if (permission.kind !== "allow") {
+      // Fail closed (Stage 2, D-4): allow_with_approval (and any future non-allow
+      // kind) cannot execute until atomic consumption is wired in Stage 4.
+      return finish({
+        ok: false,
+        status: "approval_required",
+        taskState: "AWAITING_APPROVAL",
+        executed: false,
+        permission,
+        error: `${permission.reason}. Approval consumption is not available yet (Stage 4); not executed.`,
+      });
+    }
 
     // 2. Argument validation (only for authorized calls).
     const validation = this.validator.validate(tool, request.args);

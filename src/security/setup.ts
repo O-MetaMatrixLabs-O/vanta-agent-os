@@ -85,6 +85,7 @@ export function createSecurityCore(input: SecurityCoreInput): SecurityCore {
     autonomyLevel: policy.autonomyLevel,
     allowlist: policy.allowlist ?? undefined,
     denylist: policy.denylist,
+    approvalMaxRisk: policy.approvalMaxRisk,
   });
   const orchestrator = new DefaultToolOrchestrator({
     registry,

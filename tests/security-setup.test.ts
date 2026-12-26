@@ -35,7 +35,7 @@ describe("S0-6 policy snapshot is immutable", () => {
     }).toThrow(TypeError);
     expect(() => (s.denylist as string[]).push("y")).toThrow(TypeError);
     expect(() => (s.allowlist as string[]).push("z")).toThrow(TypeError);
-    expect(s).toEqual({ policyVersion: POLICY_VERSION, autonomyLevel: 1, allowlist: ["a", "b"], denylist: ["x"], dryRun: false });
+    expect(s).toEqual({ policyVersion: POLICY_VERSION, autonomyLevel: 1, allowlist: ["a", "b"], denylist: ["x"], dryRun: false, approvalMaxRisk: 2 });
   });
 
   it("is a copy: mutating the input lists afterwards has no effect", () => {
@@ -74,7 +74,7 @@ describe("setup object: frozen, decision-free, no authority-raising API", () => 
     // No function-valued member that could change policy (no setAutonomy / elevate / withPolicy ...).
     const fnMembers = Object.entries(s).filter(([, v]) => typeof v === "function").map(([k]) => k);
     expect(fnMembers).toEqual([]);
-    for (const k of Object.keys(s.policy)) expect(k).toMatch(/^(policyVersion|autonomyLevel|allowlist|denylist|dryRun)$/);
+    for (const k of Object.keys(s.policy)) expect(k).toMatch(/^(policyVersion|autonomyLevel|allowlist|denylist|dryRun|approvalMaxRisk)$/);
   });
 
   it("S0-b the factory never evaluates a permission request", async () => {
@@ -100,7 +100,7 @@ describe("setup object: frozen, decision-free, no authority-raising API", () => 
   it("S0-8 both entry points derive equal snapshots from the same env", () => {
     const env = { VANTA_AUTONOMY_LEVEL: "2", VANTA_TOOL_DENYLIST: "x,y", VANTA_DRY_RUN: "false" };
     expect(createPolicySnapshot(loadConfigFromEnv(env))).toEqual(createPolicySnapshot(loadConfigFromEnv(env)));
-    expect(createPolicySnapshot(loadConfigFromEnv({}))).toEqual({ policyVersion: 1, autonomyLevel: 0, allowlist: null, denylist: [], dryRun: true });
+    expect(createPolicySnapshot(loadConfigFromEnv({}))).toEqual({ policyVersion: 1, autonomyLevel: 0, allowlist: null, denylist: [], dryRun: true, approvalMaxRisk: 2 });
   });
 });
 

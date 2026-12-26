@@ -235,3 +235,15 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 - **Q5:** in-repo seeded deterministic generator; no fast-check.
 - **Q6:** arguments that cannot be canonically represented make the action not approvable; no canonicalization weakening; normal authorization unaffected.
 - **Q7:** tool identity read from the sealed registry `ToolDefinition`; no Stage 0 changes.
+
+### Stage 2 — Scoped Approvals Permission Engine integration: **Approved for implementation by owner (D-1…D-10); PR pending owner review.**
+- **D-1:** Option D — PE decides every predicate itself and imports only `core/types`; pure `src/security/approval-context.ts` recomputes evidence.
+- **D-2:** `PolicySnapshot.approvalMaxRisk` (default 2, clamped [0, 3]), passed into PE by `setup.ts`.
+- **D-3:** No env var for the ceiling in Stage 2.
+- **D-4:** Orchestrator executes only on `allow`; `allow_with_approval` maps to `approval_required` until Stage 4.
+- **D-5:** Immutable `AuthorizationRequest` built in Stage 2 (consumed by `invoke` in Stage 4).
+- **D-6:** Extra non-overridable checks: TTL ≤ 24 h, 64 lowercase hex hash, integer attempt ≥ 1.
+- **D-7:** Freeze `ToolDefinition` copy in `approval-context.ts` (do not freeze at registry seal).
+- **D-8:** Keep native-tool classification default unchanged; verified agreement between orchestrator and policy projection.
+- **D-9:** Leave base decision for `risk_exceeds_autonomy` unchanged in Stage 2.
+- **D-10:** Refine A-4 so `approval-context.ts` is the sole consumer of Stage 1 modules.
