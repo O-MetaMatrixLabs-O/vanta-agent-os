@@ -18,7 +18,7 @@ import type { JsonValue } from "../core/types.js";
 import { ModelError } from "../model/types.js";
 import { silentLogger, type Logger } from "../observability/logger.js";
 import type { ToolInvocationResult, ToolOrchestrator } from "../tools/orchestrator.js";
-import type { ApprovalContext } from "../tools/permissions.js";
+import type { ApprovalContext, PermissionDecision } from "../tools/permissions.js";
 import type { ToolDefinition } from "../tools/registry.js";
 import { SleepAbortedError, systemClock, type Clock } from "./clock.js";
 import type { FileTaskStore } from "./store.js";
@@ -29,10 +29,12 @@ import {
   TaskStatus,
   truncate,
   type ApprovalApprover,
+  type AuthorizationAuditRecord,
   type ApprovalSchemaCheck,
   type ModelStepSpec,
   type Phase2TaskStatus,
   type TaskApprovalEntry,
+  type StepRecord,
   type StepSpec,
   type StepStatus,
   type TaskEvent,
@@ -87,10 +89,23 @@ export interface ApprovalExecutionContext {
   readonly recomputedBindingHash: string | null;
 }
 
-/** Port injected by the composition root (cli.ts) to build approval requests & execution contexts from current sealed security state. */
+/** Input for building an ADR-017 §8 authorization audit record (Stage 5). */
+export interface ApprovalAuditInput {
+  readonly toolName: string;
+  readonly resolvedArgs: unknown;
+  readonly rawArgs: Readonly<Record<string, unknown>>;
+  readonly stepKinds: (stepId: string) => "model" | "tool";
+  readonly simulated: (stepId: string) => boolean;
+  readonly decision: PermissionDecision;
+  readonly approvalId?: string | null;
+  readonly bindingHash?: string | null;
+}
+
+/** Port injected by the composition root (cli.ts) to build approval requests, execution contexts & §8 audit records from sealed security state. */
 export interface ApprovalRequestBuilder {
   build(input: ApprovalBuildInput): ApprovalBuildResult;
   prepareExecution?(input: ApprovalBuildInput & { readonly candidate?: TaskApprovalEntry }): ApprovalExecutionContext;
+  buildAudit?(input: ApprovalAuditInput): AuthorizationAuditRecord;
 }
 
 export interface TaskEngineOptions {
@@ -331,7 +346,7 @@ export class TaskEngine {
         resolvedArgs,
         rawArgs: spec.args,
         stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
-        simulated: (sid) => t.steps.find((x) => x.id === sid)?.simulated === true,
+        simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
         now,
         ttlMs: opts.ttlMs,
       });
@@ -498,7 +513,7 @@ export class TaskEngine {
       resolvedArgs,
       rawArgs: spec.args,
       stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
-      simulated: (sid) => t.steps.find((x) => x.id === sid)?.simulated === true,
+      simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
       now,
       candidate: granted,
     });
@@ -522,6 +537,51 @@ export class TaskEngine {
       });
     }
     return t;
+  }
+
+  /** Stage 5 (S5-D3, S5-D4): build §8 authorization audit record & emit flat task.authorization telemetry (no "authorization" key in fields). */
+  private buildStepAudit(
+    t: TaskRecord,
+    spec: ToolStepSpec,
+    attempt: number,
+    resolvedArgs: unknown,
+    decision: PermissionDecision,
+    approvalId?: string | null,
+    bindingHash?: string | null,
+  ): AuthorizationAuditRecord | undefined {
+    const record = this.o.approvalBuilder?.buildAudit?.({
+      toolName: spec.tool,
+      resolvedArgs,
+      rawArgs: spec.args,
+      stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+      simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
+      decision,
+      approvalId: approvalId ?? null,
+      bindingHash: bindingHash ?? null,
+    });
+    if (record) {
+      const level = record.decision === "allow" || record.decision === "allow_with_approval" ? "info" : "warn";
+      this.logger.log(level, "task.authorization", {
+        taskId: t.id,
+        stepId: spec.id,
+        attempt,
+        tool: spec.tool,
+        permissionDecision: record.decision,
+        permissionReason: record.reason,
+        fields: {
+          decision: record.decision,
+          rule: record.rule,
+          riskLevel: record.riskLevel,
+          autonomyLevel: record.autonomyLevel,
+          approvalMaxRisk: record.approvalMaxRisk,
+          policyFingerprint: record.policyFingerprint,
+          argHash: record.argHash,
+          approvalId: record.approvalId,
+          bindingHash: record.bindingHash,
+        },
+      });
+    }
+    return record;
   }
 
   // ------------------------------------------------------------ internals
@@ -651,7 +711,12 @@ export class TaskEngine {
         });
         t = this.invalidateIfBindingMismatch(t, prep.granted, prep.execCtx);
         if (decision.kind === "require_approval") {
-          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "AWAITING_APPROVAL", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "approval_required", error: decision.reason });
+          let resolvedForAudit: unknown = prep.resolvedArgs;
+          if (resolvedForAudit === undefined) {
+            try { resolvedForAudit = resolveArgs(spec, t); } catch { /* unresolved args → argHash: null */ }
+          }
+          const preAudit = this.buildStepAudit(t, spec, attempt, resolvedForAudit, decision);
+          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "AWAITING_APPROVAL", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "approval_required", error: decision.reason, ...(preAudit ? { authorization: preAudit } : {}) });
           t = this.status(t, TaskStatus.AWAITING_APPROVAL, decision.reason);
           // SA-37: only the first eligible reach creates an automatic PENDING request.
           if (this.o.approvalBuilder && !hasAnyApprovalForStep(t, spec.id)) {
@@ -666,7 +731,7 @@ export class TaskEngine {
                 resolvedArgs,
                 rawArgs: spec.args,
                 stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
-                simulated: (sid) => t.steps.find((x) => x.id === sid)?.simulated === true,
+                simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
                 now,
               });
               if (built.ok) {
@@ -689,7 +754,12 @@ export class TaskEngine {
           return { t, continue: false };
         }
         if (decision.kind !== "allow" && decision.kind !== "allow_with_approval") {
-          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "FAILED", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "denied", error: decision.reason });
+          let resolvedForAudit: unknown = prep.resolvedArgs;
+          if (resolvedForAudit === undefined) {
+            try { resolvedForAudit = resolveArgs(spec, t); } catch { /* unresolved args → argHash: null */ }
+          }
+          const preAudit = this.buildStepAudit(t, spec, attempt, resolvedForAudit, decision);
+          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "FAILED", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "denied", error: decision.reason, ...(preAudit ? { authorization: preAudit } : {}) });
           return { t: this.status(t, TaskStatus.FAILED, `denied: ${decision.reason}`), continue: false };
         }
         idempotent = this.o.toolMetadata.get(spec.tool)?.idempotent === true; // descriptive metadata only (ADR-014 A4)
@@ -714,6 +784,7 @@ export class TaskEngine {
       });
       const started = this.clock.now();
       let outcome: Outcome;
+      let undispatchedAudit: AuthorizationAuditRecord | undefined;
       try {
         if (spec.kind === "tool") {
           const toolResult = await this.o.tools.invoke({
@@ -724,19 +795,40 @@ export class TaskEngine {
             callId: `${spec.id}#${attempt}`,
             signal: attemptCtl.signal,
             ...(useApproval && activeApprovalCtx ? { approval: activeApprovalCtx } : {}),
-            // Durable checkpoint + atomic approval consumption BEFORE the call is sent; if it throws, nothing is sent.
+            // Durable checkpoint + atomic approval consumption + §8 audit BEFORE the call is sent; if it throws, nothing is sent.
             onDispatch: (perm) => {
+              const isScoped = perm.kind === "allow_with_approval" && Boolean(perm.approvalId) && Boolean(activeGranted);
+              const dispatchAudit = this.buildStepAudit(
+                t,
+                spec,
+                attempt,
+                args,
+                perm,
+                isScoped ? perm.approvalId! : null,
+                isScoped ? activeGranted!.bindingHash : null,
+              );
               t = this.emit(t, {
                 type: "step_dispatched",
                 at: this.clock.now(),
                 stepId: spec.id,
                 attempt,
-                ...(perm.kind === "allow_with_approval" && perm.approvalId && activeGranted
-                  ? { approvalId: perm.approvalId, bindingHash: activeGranted.bindingHash }
-                  : {}),
+                ...(isScoped ? { approvalId: perm.approvalId!, bindingHash: activeGranted!.bindingHash } : {}),
+                ...(dispatchAudit ? { authorization: dispatchAudit } : {}),
               });
             },
           });
+          if (toolResult.dispatched !== true && toolResult.permission) {
+            const isScoped = toolResult.permission.kind === "allow_with_approval" && Boolean(toolResult.permission.approvalId) && Boolean(activeGranted);
+            undispatchedAudit = this.buildStepAudit(
+              t,
+              spec,
+              attempt,
+              args,
+              toolResult.permission,
+              isScoped ? toolResult.permission.approvalId! : null,
+              isScoped ? activeGranted!.bindingHash : null,
+            );
+          }
           outcome = classifyTool(toolResult);
           // S4-D3: pre-dispatch failure on an approval-authorized attempt (e.g. step_dispatched write
           // failed SA-52 or MCP disconnected SA-58) preserves attempt count & GRANTED approval.
@@ -766,22 +858,23 @@ export class TaskEngine {
             resultStatus: outcome.resultStatus,
             ...(outcome.resultStatus === "dry_run_simulated" ? { simulated: true } : {}),
             ...(usesSimulatedInput(spec, t) ? { usedSimulatedInput: true } : {}),
+            ...(undispatchedAudit ? { authorization: undispatchedAudit } : {}),
           });
           return { t, continue: true };
         case "awaiting":
-          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "AWAITING_APPROVAL", countsAttempt: false, toolCall: false, activeMs, resultStatus: "approval_required", error: outcome.reason });
+          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "AWAITING_APPROVAL", countsAttempt: false, toolCall: false, activeMs, resultStatus: "approval_required", error: outcome.reason, ...(undispatchedAudit ? { authorization: undispatchedAudit } : {}) });
           return { t: this.status(t, TaskStatus.AWAITING_APPROVAL, outcome.reason), continue: false };
         case "fail":
-          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "FAILED", countsAttempt: outcome.countsAttempt, toolCall: outcome.toolCall, activeMs, error: outcome.error, resultStatus: outcome.resultStatus });
+          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "FAILED", countsAttempt: outcome.countsAttempt, toolCall: outcome.toolCall, activeMs, error: outcome.error, resultStatus: outcome.resultStatus, ...(undispatchedAudit ? { authorization: undispatchedAudit } : {}) });
           return { t: this.status(t, TaskStatus.FAILED, `step ${spec.id} failed: ${outcome.error}`), continue: false };
         case "unknown":
           t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "OUTCOME_UNKNOWN", countsAttempt: true, toolCall: true, activeMs, outcomeUnknown: true, error: outcome.error, resultStatus: outcome.resultStatus });
           return { t: this.status(t, TaskStatus.BLOCKED, `outcome_unknown: step ${spec.id}`), continue: false };
         case "cancelled":
-          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "CANCELLED", countsAttempt: outcome.executed, toolCall: outcome.toolCall, activeMs, error: outcome.error, resultStatus: outcome.resultStatus });
+          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "CANCELLED", countsAttempt: outcome.executed, toolCall: outcome.toolCall, activeMs, error: outcome.error, resultStatus: outcome.resultStatus, ...(undispatchedAudit ? { authorization: undispatchedAudit } : {}) });
           return { t: this.stopForAbort(t, run), continue: false };
         case "retry": {
-          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "PENDING", countsAttempt: true, toolCall: outcome.toolCall, activeMs, error: outcome.error, resultStatus: outcome.resultStatus });
+          t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "PENDING", countsAttempt: true, toolCall: outcome.toolCall, activeMs, error: outcome.error, resultStatus: outcome.resultStatus, ...(undispatchedAudit ? { authorization: undispatchedAudit } : {}) });
           if (rec().attempts >= L.maxAttemptsPerStep) {
             t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "FAILED", countsAttempt: false, toolCall: false, activeMs: 0, error: outcome.error, resultStatus: outcome.resultStatus });
             return { t: this.status(t, TaskStatus.FAILED, `retries_exhausted: step ${spec.id}`), continue: false };
@@ -835,10 +928,18 @@ export class TaskEngine {
   }
 }
 
-/** P6: does this step consume a `$fromStep` output that was only simulated? (marking only, never refusing) */
+/** Stage 5 (S5-D1): true if a step was simulated (dry-run) OR transitively consumed simulated input. */
+function isStepTaintedBySimulation(step: StepRecord | undefined): boolean {
+  return step?.simulated === true || step?.usedSimulatedInput === true;
+}
+
+/** P6 + Stage 5 (S5-D1): transitive simulated taint across both tool $fromStep chains and model steps. */
 function usesSimulatedInput(spec: StepSpec, t: TaskRecord): boolean {
-  if (spec.kind !== "tool") return false;
-  return Object.values(spec.args).some((v) => isStepOutputRef(v) && t.steps.find((s) => s.id === v.$fromStep)?.simulated === true);
+  if (spec.kind === "model") {
+    // runModel injects every prior SUCCEEDED step's output into the model prompt.
+    return t.steps.some((s) => s.status === "SUCCEEDED" && isStepTaintedBySimulation(s));
+  }
+  return Object.values(spec.args).some((v) => isStepOutputRef(v) && isStepTaintedBySimulation(t.steps.find((s) => s.id === v.$fromStep)));
 }
 
 /** Substitute whole-value `{"$fromStep": id}` references (validated at creation). */

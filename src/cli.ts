@@ -23,6 +23,7 @@ import { ModelError } from "./model/types.js";
 import { createLogger } from "./observability/logger.js";
 import type { JsonValue } from "./core/types.js";
 import { buildAuthorizationRequest, toApprovalContext } from "./security/approval-context.js";
+import { buildAuthorizationAudit } from "./security/audit.js";
 import { newRequestNonce, type BindingHash } from "./security/approval-types.js";
 import { createPolicySnapshot } from "./security/policy-snapshot.js";
 import { createSecuritySetup } from "./security/setup.js";
@@ -226,6 +227,22 @@ async function runTaskCli(argv: string[]): Promise<number> {
           frozenArgs: authReq.args as Record<string, JsonValue> | null,
           recomputedBindingHash: authReq.evidence.recomputedBindingHash,
         };
+      },
+      buildAudit(input) {
+        return buildAuthorizationAudit({
+          policy: security.policy,
+          toolName: input.toolName,
+          tool: security.registry.get(input.toolName),
+          resolvedArgs: input.resolvedArgs,
+          rawArgs: input.rawArgs,
+          stepKinds: input.stepKinds,
+          simulated: input.simulated,
+          decision: input.decision.kind,
+          rule: input.decision.rule,
+          reason: input.decision.reason,
+          approvalId: input.approvalId,
+          bindingHash: input.bindingHash,
+        });
       },
     };
     const store = new FileTaskStore(config.dataDir);

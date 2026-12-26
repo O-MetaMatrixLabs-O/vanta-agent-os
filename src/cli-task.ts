@@ -125,6 +125,12 @@ export function formatTask(t: TaskRecord): string {
       (s.usedSimulatedInput ? " input-from-simulated-step" : "");
     const out = s.output !== undefined ? ` → ${JSON.stringify(s.output.length > 200 ? `${s.output.slice(0, 200)}…` : s.output)}` : "";
     lines.push(`  - ${s.id} [${s.kind}] ${s.status} (attempts ${s.attempts})${extra}${s.error ? ` error: ${s.error}` : ""}${out}`);
+    if (s.lastAuthorization) {
+      const a = s.lastAuthorization;
+      const appPart = a.approvalId ? `, approval=${escapeForDisplay(a.approvalId)}` : "";
+      const hashPart = a.argHash ? `, argHash=${a.argHash.slice(0, 12)}` : "";
+      lines.push(`    auth: ${escapeForDisplay(a.decision)} (${escapeForDisplay(a.rule)}, risk=${a.riskLevel ?? "unknown"}, autonomy=${a.autonomyLevel}${appPart}${hashPart})`);
+    }
   }
   return `${lines.join("\n")}\n`;
 }

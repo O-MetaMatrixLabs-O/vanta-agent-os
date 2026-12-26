@@ -4,13 +4,14 @@
  * Pure module: no I/O, no tool or model access.
  */
 
-import type { JsonValue } from "../core/types.js";
+import type { AutonomyLevel, JsonValue, RiskLevel } from "../core/types.js";
 import { TaskStatus } from "../core/task.js";
 import {
   approvalTransition,
   type ApprovalEnvelope,
   type ApprovalRecord,
   type BindingHash,
+  type ProvenanceMap,
 } from "../security/approval-types.js";
 
 export { TaskStatus };
@@ -191,6 +192,33 @@ export interface StepRecord {
   simulated?: boolean;
   /** P6: consumed a `$fromStep` output that was simulated. */
   usedSimulatedInput?: boolean;
+  /** Stage 5 (ADR-017 §8): most recent authorization audit record for this tool step. */
+  lastAuthorization?: AuthorizationAuditRecord;
+}
+
+/** ADR-017 §8 tool identity snapshot inside an authorization audit record. */
+export interface AuthorizationAuditTool {
+  readonly name: string;
+  readonly source: "native" | "mcp" | "unknown";
+  readonly serverId: string | null;
+  readonly serverToolName: string | null;
+  readonly schemaHash: string | null;
+}
+
+/** ADR-017 §8 structured authorization audit record ("why was this exact attempt allowed/refused?"). */
+export interface AuthorizationAuditRecord {
+  readonly decision: string;
+  readonly rule: string;
+  readonly reason: string;
+  readonly riskLevel: RiskLevel | null;
+  readonly autonomyLevel: AutonomyLevel;
+  readonly approvalMaxRisk: 0 | 1 | 2 | 3;
+  readonly policyFingerprint: string | null;
+  readonly tool: AuthorizationAuditTool;
+  readonly argHash: string | null;
+  readonly provenance: ProvenanceMap;
+  readonly approvalId: string | null;
+  readonly bindingHash: string | null;
 }
 
 export interface TaskLimitsSnapshot {
@@ -250,7 +278,7 @@ export type TaskEvent =
   | { type: "status"; at: number; to: Phase2TaskStatus; reason?: string }
   | { type: "step_started"; at: number; stepId: string; attempt: number; idempotent: boolean }
   /** Checkpoint written immediately before the external call is sent. */
-  | { type: "step_dispatched"; at: number; stepId: string; attempt: number; approvalId?: string; bindingHash?: BindingHash }
+  | { type: "step_dispatched"; at: number; stepId: string; attempt: number; approvalId?: string; bindingHash?: BindingHash; authorization?: AuthorizationAuditRecord }
   /** A stale lock from a dead / PID-reused owner was reclaimed (audit). */
   | { type: "lock_reclaimed"; at: number; previousOwner: JsonValue }
   /** A cross-process pause request was applied at a step boundary (audit). */
@@ -273,6 +301,8 @@ export type TaskEvent =
       simulated?: boolean;
       /** P6: a `$fromStep` input of this step came from a simulated step. */
       usedSimulatedInput?: boolean;
+      /** Stage 5 (ADR-017 §8): authorization audit record for undispatched tool attempts. */
+      authorization?: AuthorizationAuditRecord;
     }
   | { type: "step_reset"; at: number; stepId: string; reason: string }
   | { type: "active_time"; at: number; ms: number }
@@ -358,6 +388,7 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
         }
         t.approvals![e.approvalId] = { ...rec, state: "CONSUMED" };
       }
+      if (e.authorization !== undefined) step(e.stepId).lastAuthorization = e.authorization;
       t.openIntent.dispatched = true;
       break;
     }
@@ -383,6 +414,7 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
         t.simulated = true;
       }
       if (e.usedSimulatedInput) s.usedSimulatedInput = true;
+      if (e.authorization !== undefined) s.lastAuthorization = e.authorization;
       t.openIntent = undefined;
       break;
     }
