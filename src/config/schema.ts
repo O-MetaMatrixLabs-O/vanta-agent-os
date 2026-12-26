@@ -9,6 +9,25 @@ import type { LogLevel } from "../observability/logger.js";
 /** Hard ceiling for tool calls per user turn (ADR-011). */
 export const MAX_TOOL_CALLS_HARD_CAP = 3;
 
+/** Scoped approval TTL bounds (ADR-017 Q-D): default 15 min, min 60 s, max 24 h. */
+export const APPROVAL_TTL_DEFAULT_MS = 900_000;
+export const APPROVAL_TTL_MIN_MS = 60_000;
+export const APPROVAL_TTL_MAX_MS = 86_400_000;
+
+/** Scoped approval risk ceiling bounds (ADR-017 SA-70, Stage 3): default 2, max 3; risk 4 never approvable. */
+export const APPROVAL_MAX_RISK_DEFAULT = 2 as const;
+export const APPROVAL_MAX_RISK_ABSOLUTE_MAX = 3 as const;
+
+export function clampApprovalTtlMs(ms: number | undefined): number {
+  if (ms === undefined || !Number.isInteger(ms)) return APPROVAL_TTL_DEFAULT_MS;
+  return Math.min(Math.max(ms, APPROVAL_TTL_MIN_MS), APPROVAL_TTL_MAX_MS);
+}
+
+export function clampApprovalMaxRiskConfig(n: number | undefined): 0 | 1 | 2 | 3 {
+  if (n === undefined || !Number.isInteger(n)) return APPROVAL_MAX_RISK_DEFAULT;
+  return Math.min(Math.max(n, 0), APPROVAL_MAX_RISK_ABSOLUTE_MAX) as 0 | 1 | 2 | 3;
+}
+
 /** Task Engine limits (ADR-014 D4). Defaults and hard bounds; values outside bounds are clamped. */
 export interface TaskLimits {
   maxAttemptsPerStep: number;
@@ -54,6 +73,10 @@ export interface VantaConfig {
   maxToolCallsPerTurn: number;
   /** Task Engine limits (Phase 2). */
   taskLimits: TaskLimits;
+  /** Default scoped-approval TTL in ms, clamped to [60s, 24h] (ADR-017 Stage 3). */
+  approvalTtlMs: number;
+  /** Max risk eligible for scoped approval, clamped to [0, 3] (ADR-017 Stage 3). */
+  approvalMaxRisk: 0 | 1 | 2 | 3;
 }
 
 function parseAutonomy(raw: string | undefined): AutonomyLevel {
@@ -86,6 +109,12 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n > 0 ? n : fallback;
 }
 
+function parseOptionalInt(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) ? n : undefined;
+}
+
 /**
  * Load config from process.env using VANTA_* keys.
  * Defaults favor local Ollama + autonomy 0 + dry-run.
@@ -110,5 +139,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): VantaCo
     toolTimeoutMs: parsePositiveInt(env.VANTA_TOOL_TIMEOUT_MS, 10_000),
     maxToolCallsPerTurn,
     taskLimits: loadTaskLimits(env),
+    approvalTtlMs: clampApprovalTtlMs(parseOptionalInt(env.VANTA_APPROVAL_TTL_MS)),
+    approvalMaxRisk: clampApprovalMaxRiskConfig(parseOptionalInt(env.VANTA_APPROVAL_MAX_RISK)),
   };
 }

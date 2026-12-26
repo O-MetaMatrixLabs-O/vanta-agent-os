@@ -135,6 +135,17 @@ Mutation checks (2026-10-07): 10 injected violations (no surrogate check, no 2^5
 
 Mutation checks: 13 injected violations (orchestrator fall-through, PE side-effect/value importing `security/`, caller raising ceiling, PE ignoring denylist, risk-4 guard + clamp loosened, expiry `>` vs `>=`, attempt equality dropped, hash check skipped, state accepting PENDING, simulated provenance check dropped, extra Stage 1 consumer, approval module constructing a decision literal, builder returning mutable caller args) were each caught, then reverted.
 
+### Stage 3 Scoped Approvals CLI lifecycle & persistence tests (ADR-017)
+
+| Item | Test |
+|---|---|
+| SA-37…SA-48 & SA-78: first eligible reach (`PENDING`), `approve` with ≥ 8 hex prefix (no auto-resume, approver identity recorded), prefix mismatch / `< 8` chars refused, `reject`, `revoke`, expiry & explicit `request-approval` with new nonce, lock contention (exit 7), non-`AWAITING_APPROVAL` & `BLOCKED` refused, `cancel` → `REVOKED`, `COMPLETED`/`FAILED` → `INVALIDATED`, dry-run refused | `tasks/approval-lifecycle-cli.test.ts` |
+| Risk 4, risk > ceiling, `simulated:*` provenance, forbidden flags (`--all`, `--yes`, `--resume`), `--ttl` validation & clamping, `VANTA_APPROVAL_TTL_MS` & `VANTA_APPROVAL_MAX_RISK` clamps (SA-70) | `tasks/approval-lifecycle-cli.test.ts` |
+| Display escaping (`\uXXXX` for control, non-ASCII, and Unicode bidi overrides), strict task JSON parsing (`SA-11`), reducer terminal-state enforcement (`SA-24`) | `tasks/approval-lifecycle-cli.test.ts` |
+| S0-5 & A-4 narrowly refined (S3-D2); `S3-1…S3-4` (CLI never constructs decisions/executes tools, `approve` never calls `resume`/`start`, single lifecycle table in `approval-types.ts`, MCP skipped for read/grant/reject/revoke) | `architecture.test.ts` |
+
+Mutation checks: 10 injected violations (`approve` auto-calling `resume()`, `--hash` skipping prefix check, `approve` skipping `withLock`, `approve` allowing `BLOCKED`, `VANTA_APPROVAL_MAX_RISK` clamp loosened to 4, `VANTA_APPROVAL_TTL_MS` unclamped, `engine.ts` importing `security/`, `cli-task.ts` using `JSON.parse`, `escapeForDisplay` unescaped, `cancel()` leaving `GRANTED` active) were each caught, then reverted.
+
 ### Phase 2.1 hardening tests (ADR-015)
 
 | Item | Test (`tasks/hardening.test.ts`) |
