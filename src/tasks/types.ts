@@ -6,6 +6,12 @@
 
 import type { JsonValue } from "../core/types.js";
 import { TaskStatus } from "../core/task.js";
+import {
+  approvalTransition,
+  type ApprovalEnvelope,
+  type ApprovalRecord,
+  type BindingHash,
+} from "../security/approval-types.js";
 
 export { TaskStatus };
 
@@ -215,6 +221,26 @@ export interface TaskRecord {
    * treated as dispatched (conservative).
    */
   openIntent?: { stepId: string; attempt: number; idempotent: boolean; dispatched?: boolean };
+  /** Scoped approval records for this task (Stage 3, ADR-017). Omitted when empty. */
+  approvals?: Record<string, TaskApprovalEntry>;
+}
+
+/** Local CLI approver identity (audit only, not authentication; ADR-017 §14). */
+export interface ApprovalApprover {
+  readonly kind: "local_cli";
+  readonly user: string;
+  readonly host: string;
+  readonly pid: number;
+}
+
+/** Informational schema-validation summary captured at request time (ADR-017 decision 3; grants nothing). */
+export interface ApprovalSchemaCheck {
+  readonly ok: boolean;
+  readonly errors?: readonly string[];
+}
+
+export interface TaskApprovalEntry extends ApprovalRecord {
+  readonly schemaCheck?: ApprovalSchemaCheck;
 }
 
 // ---------------------------------------------------------------- events
@@ -250,7 +276,29 @@ export type TaskEvent =
     }
   | { type: "step_reset"; at: number; stepId: string; reason: string }
   | { type: "active_time"; at: number; ms: number }
-  | { type: "resume_rejected"; at: number; stepId: string; decision: string; reason: string };
+  | { type: "resume_rejected"; at: number; stepId: string; decision: string; reason: string }
+  | {
+      type: "approval_requested";
+      at: number;
+      approvalId: string;
+      stepId: string;
+      attempt: number;
+      envelope: ApprovalEnvelope;
+      bindingHash: BindingHash;
+      expiresAt: number;
+      schemaCheck?: ApprovalSchemaCheck;
+    }
+  | { type: "approval_granted"; at: number; approvalId: string; bindingHash: BindingHash; approver: ApprovalApprover }
+  | { type: "approval_rejected"; at: number; approvalId: string; approver: ApprovalApprover; reason?: string }
+  | {
+      type: "approval_revoked";
+      at: number;
+      approvalId: string;
+      actor: ApprovalApprover | { readonly kind: "system" };
+      reason: string;
+    }
+  | { type: "approval_expired"; at: number; approvalId: string }
+  | { type: "approval_invalidated"; at: number; approvalId: string; reason: string; oldHash?: string; newHash?: string };
 
 /** Pure reducer. Enforces the transition table; throws on invalid events. */
 export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord {
@@ -271,6 +319,23 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       if (!canTransition(t.status, e.to)) throw new InvalidTransitionError(t.status, e.to);
       t.status = e.to;
       t.statusReason = e.reason;
+      if (t.approvals) {
+        if (e.to === TaskStatus.CANCELLED) {
+          for (const rec of Object.values(t.approvals)) {
+            if (rec.state === "PENDING" || rec.state === "GRANTED") {
+              approvalTransition(rec.state, "REVOKED");
+              t.approvals[rec.approvalId] = { ...rec, state: "REVOKED", reason: "task_cancelled" };
+            }
+          }
+        } else if (e.to === TaskStatus.COMPLETED || e.to === TaskStatus.FAILED) {
+          for (const rec of Object.values(t.approvals)) {
+            if (rec.state === "PENDING" || rec.state === "GRANTED") {
+              approvalTransition(rec.state, "INVALIDATED");
+              t.approvals[rec.approvalId] = { ...rec, state: "INVALIDATED", reason: "task_finished" };
+            }
+          }
+        }
+      }
       break;
     case "step_started": {
       if (t.status !== TaskStatus.EXECUTING) throw new Error(`step_started while ${t.status}`);
@@ -319,6 +384,71 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       break;
     case "resume_rejected":
       break;
+    case "approval_requested": {
+      step(e.stepId);
+      approvalTransition(null, "PENDING");
+      t.approvals ??= {};
+      if (t.approvals[e.approvalId]) throw new Error(`duplicate approval id ${e.approvalId}`);
+      for (const existing of Object.values(t.approvals)) {
+        if (existing.envelope.step.stepId === e.stepId && (existing.state === "PENDING" || existing.state === "GRANTED")) {
+          throw new Error(`step "${e.stepId}" already has a live approval (${existing.approvalId})`);
+        }
+      }
+      t.approvals[e.approvalId] = {
+        approvalId: e.approvalId,
+        state: "PENDING",
+        envelope: e.envelope,
+        bindingHash: e.bindingHash,
+        requestedAt: e.at,
+        expiresAt: e.expiresAt,
+        ...(e.schemaCheck ? { schemaCheck: e.schemaCheck } : {}),
+      };
+      break;
+    }
+    case "approval_granted": {
+      if (t.status !== TaskStatus.AWAITING_APPROVAL) {
+        throw new Error(`approval_granted requires AWAITING_APPROVAL, got ${t.status}`);
+      }
+      const rec = t.approvals?.[e.approvalId];
+      if (!rec) throw new Error(`unknown approval ${e.approvalId}`);
+      approvalTransition(rec.state, "GRANTED");
+      if (rec.bindingHash !== e.bindingHash) throw new Error(`bindingHash mismatch for approval ${e.approvalId}`);
+      t.approvals![e.approvalId] = { ...rec, state: "GRANTED", approver: e.approver };
+      break;
+    }
+    case "approval_rejected": {
+      const rec = t.approvals?.[e.approvalId];
+      if (!rec) throw new Error(`unknown approval ${e.approvalId}`);
+      approvalTransition(rec.state, "REJECTED");
+      t.approvals![e.approvalId] = { ...rec, state: "REJECTED", approver: e.approver, ...(e.reason !== undefined ? { reason: e.reason } : {}) };
+      break;
+    }
+    case "approval_revoked": {
+      const rec = t.approvals?.[e.approvalId];
+      if (!rec) throw new Error(`unknown approval ${e.approvalId}`);
+      approvalTransition(rec.state, "REVOKED");
+      t.approvals![e.approvalId] = {
+        ...rec,
+        state: "REVOKED",
+        reason: e.reason,
+        ...(e.actor.kind === "local_cli" ? { approver: e.actor } : {}),
+      };
+      break;
+    }
+    case "approval_expired": {
+      const rec = t.approvals?.[e.approvalId];
+      if (!rec) throw new Error(`unknown approval ${e.approvalId}`);
+      approvalTransition(rec.state, "EXPIRED");
+      t.approvals![e.approvalId] = { ...rec, state: "EXPIRED" };
+      break;
+    }
+    case "approval_invalidated": {
+      const rec = t.approvals?.[e.approvalId];
+      if (!rec) throw new Error(`unknown approval ${e.approvalId}`);
+      approvalTransition(rec.state, "INVALIDATED");
+      t.approvals![e.approvalId] = { ...rec, state: "INVALIDATED", reason: e.reason };
+      break;
+    }
   }
   return t;
 }

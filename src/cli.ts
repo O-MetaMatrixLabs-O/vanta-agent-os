@@ -12,17 +12,21 @@
  * orchestrator) is built ONLY via createSecuritySetup (Stage 0 / P4). Answer goes to stdout; structured logs go to stderr.
  */
 
+import { randomUUID } from "node:crypto";
 import { taskMain } from "./cli-task.js";
-import { loadConfigFromEnv } from "./config/schema.js";
+import { clampApprovalTtlMs, loadConfigFromEnv } from "./config/schema.js";
 import { VantaRuntime } from "./core/runtime.js";
 import { SdkMcpGateway } from "./mcp/client.js";
 import { timeServerStdioConfig } from "./mcp/servers/time-server-config.js";
 import { OllamaProvider } from "./model/providers/ollama.js";
 import { ModelError } from "./model/types.js";
 import { createLogger } from "./observability/logger.js";
+import { buildAuthorizationRequest } from "./security/approval-context.js";
+import { newRequestNonce, type BindingHash } from "./security/approval-types.js";
 import { createPolicySnapshot } from "./security/policy-snapshot.js";
 import { createSecuritySetup } from "./security/setup.js";
-import { TaskEngine } from "./tasks/engine.js";
+import { TaskEngine, type ApprovalBuildInput, type ApprovalBuildResult, type ApprovalRequestBuilder } from "./tasks/engine.js";
+import { AjvArgumentValidator } from "./tools/validation.js";
 import { FileTaskStore } from "./tasks/store.js";
 
 interface CliArgs {
@@ -125,8 +129,8 @@ async function runTaskCli(argv: string[]): Promise<number> {
   const gateway = new SdkMcpGateway(logger);
   const model = new OllamaProvider({ baseUrl: config.modelEndpoint, model: config.modelName, timeoutMs: config.modelTimeoutMs });
   const build = async () => {
-    // MCP connection timing unchanged: only for subcommands that may execute tools.
-    const connectTools = argv[0] !== "status" && argv[0] !== "pause";
+    // Stage 3 S3-D6: skip MCP connection for read/grant/reject/revoke/status/pause.
+    const connectTools = argv[0] === "run" || argv[0] === "resume" || argv[0] === "request-approval";
     const security = await createSecuritySetup({
       policy,
       logger,
@@ -141,6 +145,55 @@ async function runTaskCli(argv: string[]): Promise<number> {
       logger,
       maxToolCallsPerTurn: config.maxToolCallsPerTurn,
     });
+    const validator = new AjvArgumentValidator();
+    const approvalBuilder: ApprovalRequestBuilder = {
+      build(input: ApprovalBuildInput): ApprovalBuildResult {
+        const tool = security.registry.get(input.toolName);
+        if (!tool) return { ok: false, reason: `tool "${input.toolName}" is not registered` };
+        if (security.policy.denylist.includes(tool.name)) return { ok: false, reason: `tool "${tool.name}" is on the denylist` };
+        if (security.policy.allowlist !== null && !security.policy.allowlist.includes(tool.name)) {
+          return { ok: false, reason: `tool "${tool.name}" is not on the allowlist` };
+        }
+        const classified = tool.riskClassified ?? tool.source === "native";
+        if (!classified) return { ok: false, reason: `tool "${tool.name}" is unclassified and cannot be approved` };
+        if (tool.riskLevel === 4) return { ok: false, reason: `tool "${tool.name}" is risk 4 (never approvable)` };
+        if (tool.riskLevel > security.policy.approvalMaxRisk) {
+          return { ok: false, reason: `tool "${tool.name}" risk ${tool.riskLevel} exceeds approval ceiling ${security.policy.approvalMaxRisk}` };
+        }
+        if (security.policy.dryRun && tool.riskLevel > 0) {
+          return { ok: false, reason: `dry-run is active for tool "${tool.name}" (risk ${tool.riskLevel}); approvals are refused during dry-run` };
+        }
+        const authReq = buildAuthorizationRequest({
+          taskId: input.taskId,
+          stepId: input.stepId,
+          attempt: input.attempt,
+          policy: security.policy,
+          tool,
+          resolvedArgs: input.resolvedArgs,
+          rawArgs: input.rawArgs,
+          stepKinds: input.stepKinds,
+          simulated: input.simulated,
+          requestNonce: newRequestNonce(),
+          now: input.now,
+        });
+        if (authReq.evidence.provenanceLabels.some((l) => l.startsWith("simulated:"))) {
+          return { ok: false, reason: `step "${input.stepId}" consumes simulated (dry-run) output and is not approvable` };
+        }
+        if (!authReq.envelope || !authReq.evidence.recomputedBindingHash) {
+          return { ok: false, reason: authReq.unrepresentableReason ?? "arguments or schema are not canonically representable" };
+        }
+        const validation = validator.validate(tool, authReq.args);
+        const ttlMs = input.ttlMs !== undefined ? clampApprovalTtlMs(input.ttlMs) : config.approvalTtlMs;
+        return {
+          ok: true,
+          approvalId: `apr-${input.now.toString(36)}-${randomUUID().slice(0, 8)}`,
+          envelope: authReq.envelope,
+          bindingHash: authReq.evidence.recomputedBindingHash as BindingHash,
+          expiresAt: input.now + ttlMs,
+          schemaCheck: validation.ok ? { ok: true } : { ok: false, errors: validation.errors },
+        };
+      },
+    };
     const store = new FileTaskStore(config.dataDir);
     // Release only locks this process owns, on any exit path.
     process.once("exit", () => store.releaseAll());
@@ -151,6 +204,7 @@ async function runTaskCli(argv: string[]): Promise<number> {
       model: runtime,
       limits: config.taskLimits,
       logger,
+      approvalBuilder,
     });
   };
   try {

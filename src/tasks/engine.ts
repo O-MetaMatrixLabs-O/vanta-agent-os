@@ -27,8 +27,11 @@ import {
   reduce,
   TaskStatus,
   truncate,
+  type ApprovalApprover,
+  type ApprovalSchemaCheck,
   type ModelStepSpec,
   type Phase2TaskStatus,
+  type TaskApprovalEntry,
   type StepSpec,
   type StepStatus,
   type TaskEvent,
@@ -51,6 +54,36 @@ export interface ModelStepRunner {
   ): Promise<{ response: string }>;
 }
 
+/** Input passed to the injected ApprovalRequestBuilder port (keeps tasks/engine decoupled from security/). */
+export interface ApprovalBuildInput {
+  readonly taskId: string;
+  readonly stepId: string;
+  readonly attempt: number;
+  readonly toolName: string;
+  readonly resolvedArgs: Record<string, JsonValue>;
+  readonly rawArgs: Readonly<Record<string, unknown>>;
+  readonly stepKinds: (stepId: string) => "model" | "tool";
+  readonly simulated: (stepId: string) => boolean;
+  readonly now: number;
+  readonly ttlMs?: number;
+}
+
+export type ApprovalBuildResult =
+  | {
+      readonly ok: true;
+      readonly approvalId: string;
+      readonly envelope: TaskApprovalEntry["envelope"];
+      readonly bindingHash: TaskApprovalEntry["bindingHash"];
+      readonly expiresAt: number;
+      readonly schemaCheck?: ApprovalSchemaCheck;
+    }
+  | { readonly ok: false; readonly reason: string };
+
+/** Port injected by the composition root (cli.ts) to build approval requests from current sealed security state. */
+export interface ApprovalRequestBuilder {
+  build(input: ApprovalBuildInput): ApprovalBuildResult;
+}
+
 export interface TaskEngineOptions {
   store: FileTaskStore;
   tools: TaskToolInvoker;
@@ -62,6 +95,8 @@ export interface TaskEngineOptions {
   /** Backoff base (ms) for retries of idempotent steps: base × 2^(n-1), capped. */
   backoffBaseMs?: number;
   backoffCapMs?: number;
+  /** Optional port for Stage 3 approval lifecycle requests (injected by cli.ts). */
+  approvalBuilder?: ApprovalRequestBuilder;
 }
 
 export type PauseResult =
@@ -225,10 +260,196 @@ export class TaskEngine {
       if (t.status === TaskStatus.EXECUTING) t = this.recover(t);
       if (t.status === TaskStatus.BLOCKED) return t;
       if (t.status === TaskStatus.CREATED || t.status === TaskStatus.PAUSED || t.status === TaskStatus.AWAITING_APPROVAL) {
+        t = this.revokeLiveApprovals(t, "task_cancelled");
         return this.emit(t, { type: "status", at: this.clock.now(), to: TaskStatus.CANCELLED, reason: "cancelled_by_owner" });
       }
       return t;
     });
+  }
+
+  // ------------------------------------------------ approval lifecycle (Stage 3)
+
+  /** Read-only approval inspection (no lock required). */
+  listApprovals(id: string): { task: TaskRecord; approvals: TaskApprovalEntry[]; now: number } {
+    const task = this.o.store.load(id);
+    const approvals = Object.values(task.approvals ?? {}).sort((a, b) => a.requestedAt - b.requestedAt);
+    return { task, approvals, now: this.clock.now() };
+  }
+
+  /**
+   * Explicitly create a new PENDING approval request for an AWAITING_APPROVAL step (SA-42).
+   * Acquires the per-task lock. Refuses BLOCKED/EXECUTING/terminal, ineligible tools, dry-run,
+   * simulated provenance, and steps that already have a live unexpired approval.
+   */
+  async requestApproval(id: string, stepId: string, opts: { ttlMs?: number } = {}): Promise<TaskApprovalEntry> {
+    let created!: TaskApprovalEntry;
+    await this.withLock(id, async (t0) => {
+      let t = t0;
+      if (t.status !== TaskStatus.AWAITING_APPROVAL) {
+        throw new TaskEngineError(`cannot request approval for task in ${t.status} (must be AWAITING_APPROVAL)`);
+      }
+      const spec = t.definition.steps.find((s) => s.id === stepId);
+      const stepRec = t.steps.find((s) => s.id === stepId);
+      if (!spec || spec.kind !== "tool" || !stepRec || stepRec.status !== "AWAITING_APPROVAL") {
+        throw new TaskEngineError(`step "${stepId}" is not an AWAITING_APPROVAL tool step`);
+      }
+      const now = this.clock.now();
+      t = this.expireStaleForStep(t, stepId, now);
+      const live = findLiveApproval(t, stepId);
+      if (live) {
+        throw new TaskEngineError(`step "${stepId}" already has a live ${live.state} approval (${live.approvalId}); revoke or wait for expiry first`);
+      }
+      if (!this.o.approvalBuilder) {
+        throw new TaskEngineError("approval request builder is not configured");
+      }
+      const attempt = stepRec.attempts + 1;
+      const resolvedArgs = resolveArgs(spec, t);
+      const built = this.o.approvalBuilder.build({
+        taskId: t.id,
+        stepId: spec.id,
+        attempt,
+        toolName: spec.tool,
+        resolvedArgs,
+        rawArgs: spec.args,
+        stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+        simulated: (sid) => t.steps.find((x) => x.id === sid)?.simulated === true,
+        now,
+        ttlMs: opts.ttlMs,
+      });
+      if (!built.ok) throw new TaskEngineError(built.reason);
+      t = this.emit(t, {
+        type: "approval_requested",
+        at: now,
+        approvalId: built.approvalId,
+        stepId: spec.id,
+        attempt,
+        envelope: built.envelope,
+        bindingHash: built.bindingHash,
+        expiresAt: built.expiresAt,
+        ...(built.schemaCheck ? { schemaCheck: built.schemaCheck } : {}),
+      });
+      created = t.approvals![built.approvalId]!;
+      return t;
+    });
+    return created;
+  }
+
+  /**
+   * Grant a PENDING approval by matching >= 8 hex char bindingHash prefix (SA-38, SA-39).
+   * Acquires the per-task lock. NEVER resumes or starts the task.
+   */
+  async approve(id: string, stepId: string, hashPrefix: string, approver: ApprovalApprover): Promise<TaskApprovalEntry> {
+    if (!/^[0-9a-fA-F]{8,64}$/.test(hashPrefix)) {
+      throw new TaskEngineError("--hash must be at least 8 hexadecimal characters");
+    }
+    const prefix = hashPrefix.toLowerCase();
+    let granted!: TaskApprovalEntry;
+    await this.withLock(id, async (t0) => {
+      let t = t0;
+      if (t.status !== TaskStatus.AWAITING_APPROVAL) {
+        throw new TaskEngineError(`cannot approve task in ${t.status} (must be AWAITING_APPROVAL)`);
+      }
+      const pending = Object.values(t.approvals ?? {}).find(
+        (a) => a.envelope.step.stepId === stepId && a.state === "PENDING",
+      );
+      if (!pending) {
+        throw new TaskEngineError(`no PENDING approval found for step "${stepId}"`);
+      }
+      const now = this.clock.now();
+      if (now >= pending.expiresAt) {
+        t = this.emit(t, { type: "approval_expired", at: now, approvalId: pending.approvalId });
+        throw new TaskEngineError(`approval ${pending.approvalId} has expired; run \`task request-approval ${id} ${stepId}\` explicitly`);
+      }
+      if (!pending.bindingHash.startsWith(prefix)) {
+        throw new TaskEngineError(`binding hash prefix "${hashPrefix}" does not match PENDING approval ${pending.approvalId}`);
+      }
+      t = this.emit(t, {
+        type: "approval_granted",
+        at: now,
+        approvalId: pending.approvalId,
+        bindingHash: pending.bindingHash,
+        approver,
+      });
+      granted = t.approvals![pending.approvalId]!;
+      return t;
+    });
+    return granted;
+  }
+
+  /** Reject a PENDING approval (SA-40). Acquires the per-task lock. Nothing executes. */
+  async reject(id: string, stepId: string, approver: ApprovalApprover, reason?: string): Promise<TaskApprovalEntry> {
+    let rejected!: TaskApprovalEntry;
+    await this.withLock(id, async (t0) => {
+      let t = t0;
+      const pending = Object.values(t.approvals ?? {}).find(
+        (a) => a.envelope.step.stepId === stepId && a.state === "PENDING",
+      );
+      if (!pending) {
+        throw new TaskEngineError(`no PENDING approval found for step "${stepId}"`);
+      }
+      t = this.emit(t, {
+        type: "approval_rejected",
+        at: this.clock.now(),
+        approvalId: pending.approvalId,
+        approver,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+      rejected = t.approvals![pending.approvalId]!;
+      return t;
+    });
+    return rejected;
+  }
+
+  /** Revoke a PENDING or GRANTED approval by approvalId (SA-41). Acquires the per-task lock. */
+  async revoke(id: string, approvalId: string, approver: ApprovalApprover, reason = "revoked_by_owner"): Promise<TaskApprovalEntry> {
+    let revoked!: TaskApprovalEntry;
+    await this.withLock(id, async (t0) => {
+      let t = t0;
+      const rec = t.approvals?.[approvalId];
+      if (!rec) throw new TaskEngineError(`approval "${approvalId}" not found on task ${id}`);
+      if (rec.state !== "PENDING" && rec.state !== "GRANTED") {
+        throw new TaskEngineError(`cannot revoke approval "${approvalId}" in terminal state ${rec.state}`);
+      }
+      t = this.emit(t, {
+        type: "approval_revoked",
+        at: this.clock.now(),
+        approvalId,
+        actor: approver,
+        reason,
+      });
+      revoked = t.approvals![approvalId]!;
+      return t;
+    });
+    return revoked;
+  }
+
+  private expireStaleForStep(t: TaskRecord, stepId: string, now: number): TaskRecord {
+    for (const rec of Object.values(t.approvals ?? {})) {
+      if (rec.envelope.step.stepId === stepId && (rec.state === "PENDING" || rec.state === "GRANTED") && now >= rec.expiresAt) {
+        t = this.emit(t, { type: "approval_expired", at: now, approvalId: rec.approvalId });
+      }
+    }
+    return t;
+  }
+
+  private revokeLiveApprovals(t: TaskRecord, reason: string): TaskRecord {
+    const at = this.clock.now();
+    for (const rec of Object.values(t.approvals ?? {})) {
+      if (rec.state === "PENDING" || rec.state === "GRANTED") {
+        t = this.emit(t, { type: "approval_revoked", at, approvalId: rec.approvalId, actor: { kind: "system" }, reason });
+      }
+    }
+    return t;
+  }
+
+  private invalidateLiveApprovals(t: TaskRecord, reason: string): TaskRecord {
+    const at = this.clock.now();
+    for (const rec of Object.values(t.approvals ?? {})) {
+      if (rec.state === "PENDING" || rec.state === "GRANTED") {
+        t = this.emit(t, { type: "approval_invalidated", at, approvalId: rec.approvalId, reason });
+      }
+    }
+    return t;
   }
 
   // ------------------------------------------------------------ internals
@@ -259,6 +480,8 @@ export class TaskEngine {
   }
 
   private status(t: TaskRecord, to: Phase2TaskStatus, reason?: string): TaskRecord {
+    if (to === TaskStatus.CANCELLED) t = this.revokeLiveApprovals(t, "task_cancelled");
+    else if (to === TaskStatus.COMPLETED || to === TaskStatus.FAILED) t = this.invalidateLiveApprovals(t, "task_finished");
     this.logger.info("task.status", { fields: { taskId: t.id, from: t.status, to, reason: reason ?? null } });
     return this.emit(t, { type: "status", at: this.clock.now(), to, reason });
   }
@@ -347,7 +570,42 @@ export class TaskEngine {
         const decision = await this.o.tools.authorize({ toolName: spec.tool, requestedBy: "system", sessionId: t.id });
         if (decision.kind === "require_approval") {
           t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "AWAITING_APPROVAL", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "approval_required", error: decision.reason });
-          return { t: this.status(t, TaskStatus.AWAITING_APPROVAL, decision.reason), continue: false };
+          t = this.status(t, TaskStatus.AWAITING_APPROVAL, decision.reason);
+          // SA-37: only the first eligible reach creates an automatic PENDING request.
+          if (this.o.approvalBuilder && !hasAnyApprovalForStep(t, spec.id)) {
+            const now = this.clock.now();
+            const attempt = rec().attempts + 1;
+            try {
+              const resolvedArgs = resolveArgs(spec, t);
+              const built = this.o.approvalBuilder.build({
+                taskId: t.id,
+                stepId: spec.id,
+                attempt,
+                toolName: spec.tool,
+                resolvedArgs,
+                rawArgs: spec.args,
+                stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+                simulated: (sid) => t.steps.find((x) => x.id === sid)?.simulated === true,
+                now,
+              });
+              if (built.ok) {
+                t = this.emit(t, {
+                  type: "approval_requested",
+                  at: now,
+                  approvalId: built.approvalId,
+                  stepId: spec.id,
+                  attempt,
+                  envelope: built.envelope,
+                  bindingHash: built.bindingHash,
+                  expiresAt: built.expiresAt,
+                  ...(built.schemaCheck ? { schemaCheck: built.schemaCheck } : {}),
+                });
+              }
+            } catch {
+              // Fail closed: if args cannot be resolved/built, stay AWAITING_APPROVAL with no PENDING request.
+            }
+          }
+          return { t, continue: false };
         }
         if (decision.kind !== "allow") {
           t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "FAILED", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "denied", error: decision.reason });
@@ -528,4 +786,14 @@ export function classifyTool(r: ToolInvocationResult, idempotent: boolean): Outc
         ? { kind: "retry", error: r.error ?? r.status, resultStatus: r.status, toolCall: true }
         : { kind: "unknown", error: `${r.status} after dispatch of a non-idempotent tool call: ${r.error ?? ""}`, resultStatus: r.status };
   }
+}
+
+function findLiveApproval(t: TaskRecord, stepId: string): TaskApprovalEntry | undefined {
+  return Object.values(t.approvals ?? {}).find(
+    (a) => a.envelope.step.stepId === stepId && (a.state === "PENDING" || a.state === "GRANTED"),
+  );
+}
+
+function hasAnyApprovalForStep(t: TaskRecord, stepId: string): boolean {
+  return Object.values(t.approvals ?? {}).some((a) => a.envelope.step.stepId === stepId);
 }

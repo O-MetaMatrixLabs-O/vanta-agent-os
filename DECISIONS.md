@@ -247,3 +247,11 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 - **D-8:** Keep native-tool classification default unchanged; verified agreement between orchestrator and policy projection.
 - **D-9:** Leave base decision for `risk_exceeds_autonomy` unchanged in Stage 2.
 - **D-10:** Refine A-4 so `approval-context.ts` is the sole consumer of Stage 1 modules.
+
+### Stage 3 — Scoped Approvals CLI lifecycle & persistence: **Approved for implementation by owner (S3-D1…S3-D6); PR pending owner review.**
+- **S3-D1:** Single-log storage (`events.jsonl` + `TaskRecord.approvals?`) under existing `FileTaskStore.acquire(id)` per-task lock, reusing Stage 1 `approvalTransition`.
+- **S3-D2:** Narrowly refine `S0-5` & `A-4`: `tasks/types.ts` may import `approvalTransition` + types from `security/approval-types.ts`; `cli.ts`/`cli-task.ts` may import `approval-context.ts` + `parseStrictJson`; `tasks/engine.ts` keeps zero `security/` imports via injected `ApprovalRequestBuilder` port.
+- **S3-D3:** Wire 3 lifecycle event hooks in `engine.ts` (`approval_requested` on first eligible reach, `REVOKED` on cancel, `INVALIDATED` on `COMPLETED`/`FAILED`), with zero execution or consumption changes.
+- **S3-D4:** Optional `--ttl <seconds>` on `task request-approval` (clamped `[60s, 24h]`) alongside `VANTA_APPROVAL_TTL_MS` (`[60s, 24h]`, default 15m) and `VANTA_APPROVAL_MAX_RISK` (`[0, 3]`, default 2).
+- **S3-D5:** Wire Stage 1 `parseStrictJson` into `cli-task.ts` for `task run <file.json>`.
+- **S3-D6:** Skip MCP connection in `cli.ts` for `approvals`, `approve`, `reject`, `revoke` (connect only for `run`, `resume`, `request-approval`).

@@ -8,6 +8,18 @@ once releases begin.
 
 ## [Unreleased]
 
+### Stage 3 — Scoped Approvals CLI lifecycle & persistence (ADR-017, S3-D1…S3-D6)
+
+- **Added:** CLI subcommands `vanta task approvals [id]`, `request-approval <id> <step> [--ttl <sec>]`, `approve <id> <step> --hash <prefix>`, `reject <id> <step> [--reason <text>]`, and `revoke <id> <approvalId> [--reason <text>]` in `src/cli-task.ts`, with `\uXXXX` escaping for control/non-ASCII/bidi characters.
+- **Changed:**
+  - `src/tasks/types.ts`: additive approval `TaskEvent` variants and `TaskRecord.approvals?` reduced via Stage 1 `approvalTransition`.
+  - `src/tasks/engine.ts`: injected `ApprovalRequestBuilder` port, lifecycle hooks (first eligible reach → `PENDING`, cancel → `REVOKED`, `COMPLETED`/`FAILED` → `INVALIDATED`), and lock-guarded lifecycle methods.
+  - `src/cli.ts`: injects `approvalBuilder` from `createSecuritySetup`; skips MCP connection for `approvals`/`approve`/`reject`/`revoke`.
+  - `src/cli-task.ts`: wires `parseStrictJson` into `task run <file.json>` (rejects duplicate keys).
+  - `src/config/schema.ts`: adds `VANTA_APPROVAL_TTL_MS` (`[60s, 24h]`, default 15m) and `VANTA_APPROVAL_MAX_RISK` (`[0, 3]`, default 2).
+- **Added (tests):** `tests/tasks/approval-lifecycle-cli.test.ts` (SA-11, SA-37…SA-48, SA-70, SA-78, bidi escaping, config clamping, reducer integrity); `tests/architecture.test.ts` (narrow S0-5/A-4 refinement per S3-D2 + S3-1…S3-4).
+- **Not changed:** atomic consumption / tool execution on `allow_with_approval` (Stage 4), `engine.ts` A4 deviations, `src/tools/permissions.ts`, `src/tools/orchestrator.ts`, Stage 1 modules/frozen vectors, ADRs, dependencies.
+
 ### Stage 2 — Scoped Approvals Permission Engine integration (ADR-017, D-1…D-10)
 
 - **Added:** `src/security/approval-context.ts` (`buildAuthorizationRequest`, `toApprovalContext`, `AuthorizationRequest`, `FrozenToolView`).

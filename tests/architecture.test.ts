@@ -163,12 +163,17 @@ describe("architecture boundaries", () => {
     expect(cycles).toEqual([]);
   });
 
-  it("S0-5 tasks/ only type-imports from tools/ and never imports security/", () => {
+  it("S0-5 tasks/ only type-imports from tools/; only tasks/types.ts may import security/approval-types.js (S3-D2)", () => {
     for (const f of files(join(SRC, "tasks"))) {
       const src = readFileSync(f, "utf8");
       const valueImports = [...src.matchAll(/^import\s+(?!type)[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
       expect(valueImports.filter((i) => /tools\//.test(i)), relative(SRC, f)).toEqual([]);
-      expect(imports(f).filter((i) => /security\//.test(i)), relative(SRC, f)).toEqual([]);
+      const secImports = imports(f).filter((i) => /security\//.test(i));
+      if (f === join(SRC, "tasks", "types.ts")) {
+        expect(secImports, relative(SRC, f)).toEqual(["../security/approval-types.js"]);
+      } else {
+        expect(secImports, relative(SRC, f)).toEqual([]);
+      }
     }
   });
 
@@ -207,10 +212,21 @@ describe("Stage 1 architecture (scoped approvals data model)", () => {
     }
   });
 
-  it("A-4 only security/approval-context.ts consumes the Stage 1 modules; nothing outside security/ imports them (D-10)", () => {
+  it("A-4 Stage 1/2 modules are consumed only by approval-context.ts, tasks/types.ts (approval-types), cli.ts, and cli-task.ts (S3-D2)", () => {
     const CTX = join(SRC, "security", "approval-context.ts");
+    const allowedOutside: Record<string, RegExp> = {
+      [join("tasks", "types.ts")]: /^\.\.\/security\/approval-types\.js$/,
+      "cli.ts": /^\.\/security\/(approval-context|approval-types)\.js$/,
+      "cli-task.ts": /^\.\/security\/canonicalization\.js$/,
+    };
     for (const f of files(SRC).filter((f) => !f.startsWith(join(SRC, "security")))) {
-      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context)\.js$/);
+      const rel = relative(SRC, f);
+      const allow = allowedOutside[rel];
+      for (const i of imports(f)) {
+        if (/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context)\.js$/.test(i)) {
+          expect(allow !== undefined && allow.test(i), `${rel} -> ${i}`).toBe(true);
+        }
+      }
     }
     for (const f of files(join(SRC, "security")).filter((f) => !NEW.includes(f) && f !== CTX)) {
       for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context)\.js$/);
@@ -297,5 +313,43 @@ describe("Stage 2 architecture (Permission Engine integration)", () => {
     }
     const valueImports = [...src.matchAll(/^import\s+(?!type)[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
     expect(valueImports.filter((i) => i.startsWith("../"))).toEqual([]);
+  });
+});
+
+describe("Stage 3 architecture (CLI lifecycle & persistence)", () => {
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it("S3-1 cli-task.ts never constructs PermissionDecision, calls evaluate, or executes tools directly", () => {
+    const src = strip(readFileSync(join(SRC, "cli-task.ts"), "utf8"));
+    expect(src).not.toMatch(/kind\s*:\s*["'](allow|deny|require_approval|allow_with_approval)["']/);
+    expect(src).not.toMatch(/\.evaluate(Sync)?\s*\(|\.execute\s*\(|\.invoke\s*\(|callTool/);
+  });
+
+  it("S3-2 approve() in engine.ts and approve command in cli-task.ts never call resume() or start()", () => {
+    const eng = strip(readFileSync(join(SRC, "tasks", "engine.ts"), "utf8"));
+    const approveStart = eng.indexOf("async approve(");
+    const rejectStart = eng.indexOf("async reject(");
+    expect(approveStart).toBeGreaterThan(-1);
+    expect(rejectStart).toBeGreaterThan(approveStart);
+    const approveBody = eng.slice(approveStart, rejectStart);
+    expect(approveBody).not.toMatch(/\.(resume|start|runTask)\s*\(/);
+
+    const cliTask = strip(readFileSync(join(SRC, "cli-task.ts"), "utf8"));
+    const cmdStart = cliTask.indexOf('if (cmd === "approve"');
+    const cmdEnd = cliTask.indexOf('if (cmd === "reject"');
+    expect(cmdStart).toBeGreaterThan(-1);
+    expect(cmdEnd).toBeGreaterThan(cmdStart);
+    expect(cliTask.slice(cmdStart, cmdEnd)).not.toMatch(/\.(resume|start)\s*\(/);
+  });
+
+  it("S3-3 approval-types.ts remains the sole lifecycle transition table (tasks/types.ts delegates to approvalTransition)", () => {
+    const typesSrc = strip(readFileSync(join(SRC, "tasks", "types.ts"), "utf8"));
+    expect(typesSrc).toMatch(/approvalTransition\s*\(/);
+    expect(typesSrc).not.toMatch(/TERMINAL_APPROVAL_STATES\s*=|const\s+LEGAL\b/);
+  });
+
+  it("S3-4 cli.ts skips MCP connection for approvals/approve/reject/revoke (S3-D6)", () => {
+    const cli = strip(readFileSync(join(SRC, "cli.ts"), "utf8"));
+    expect(cli).toMatch(/connectTools\s*=\s*argv\[0\]\s*===\s*"run"\s*\|\|\s*argv\[0\]\s*===\s*"resume"\s*\|\|\s*argv\[0\]\s*===\s*"request-approval"/);
   });
 });
