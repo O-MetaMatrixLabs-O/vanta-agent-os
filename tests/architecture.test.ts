@@ -353,3 +353,52 @@ describe("Stage 3 architecture (CLI lifecycle & persistence)", () => {
     expect(cli).toMatch(/connectTools\s*=\s*argv\[0\]\s*===\s*"run"\s*\|\|\s*argv\[0\]\s*===\s*"resume"\s*\|\|\s*argv\[0\]\s*===\s*"request-approval"/);
   });
 });
+
+describe("Stage 4 architecture (ADR-014 A4 conformance + atomic consumption & execution)", () => {
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it("S4-1 ADR-014 A4 structural conformance: engine.ts never branches on idempotent in recover() or classifyTool()", () => {
+    const eng = strip(readFileSync(join(SRC, "tasks", "engine.ts"), "utf8"));
+    const recStart = eng.indexOf("private recover(");
+    const recEnd = eng.indexOf("private async runTask(");
+    expect(recStart).toBeGreaterThan(-1);
+    expect(recEnd).toBeGreaterThan(recStart);
+    expect(eng.slice(recStart, recEnd)).not.toMatch(/idempotent/);
+
+    const clsStart = eng.indexOf("export function classifyTool(");
+    expect(clsStart).toBeGreaterThan(-1);
+    expect(eng.slice(clsStart)).not.toMatch(/idempotent/);
+  });
+
+  it("S4-2 orchestrator consumption gate (S4-D2): allow_with_approval requires onDispatch + approvalId, and Step 9 validation precedes Step 10 markDispatched & Step 11 execute", () => {
+    const orch = strip(readFileSync(join(SRC, "tools", "orchestrator.ts"), "utf8"));
+    const gateIdx = orch.search(/typeof\s+request\.onDispatch\s*!==\s*["']function["']/);
+    const valIdx = orch.search(/this\.validator\.validate\s*\(/);
+    const dispIdx = orch.search(/markDispatched\s*\(\s*\)/);
+    const execIdx = orch.search(/executor\.execute\s*\(/);
+    expect(gateIdx).toBeGreaterThan(-1);
+    expect(valIdx).toBeGreaterThan(gateIdx);
+    expect(dispIdx).toBeGreaterThan(valIdx);
+    expect(execIdx).toBeGreaterThan(dispIdx);
+  });
+
+  it("S4-3 Phase 1 runtime isolation: core/runtime.ts never passes approval or onDispatch to orchestrator.invoke", () => {
+    const rt = strip(readFileSync(join(SRC, "core", "runtime.ts"), "utf8"));
+    expect(rt).not.toMatch(/\bapproval\s*:|\bonDispatch\b|allow_with_approval/);
+  });
+
+  it("S4-4 atomic consumption invariant: CONSUMED transition in tasks/types.ts occurs only inside step_dispatched via approvalTransition", () => {
+    const typesSrc = strip(readFileSync(join(SRC, "tasks", "types.ts"), "utf8"));
+    const matches = [...typesSrc.matchAll(/["']CONSUMED["']/g)];
+    expect(matches.length).toBeGreaterThanOrEqual(2); // approvalTransition + state assignment
+    const dispStart = typesSrc.indexOf('case "step_dispatched"');
+    const dispEnd = typesSrc.indexOf('case "lock_reclaimed"');
+    expect(dispStart).toBeGreaterThan(-1);
+    expect(dispEnd).toBeGreaterThan(dispStart);
+    for (const m of matches) {
+      expect(m.index!).toBeGreaterThan(dispStart);
+      expect(m.index!).toBeLessThan(dispEnd);
+    }
+    expect(typesSrc.slice(dispStart, dispEnd)).toMatch(/approvalTransition\s*\(\s*rec\.state\s*,\s*["']CONSUMED["']\s*\)/);
+  });
+});

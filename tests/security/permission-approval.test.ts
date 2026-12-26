@@ -281,8 +281,8 @@ describe("Stage 2: fail-closed matrix (dry-run, simulated provenance, unrepresen
   });
 });
 
-describe("Stage 2: D-4 orchestrator fail-closed gate (S2-3 behavioral)", () => {
-  it("orchestrator executes ONLY on kind === 'allow'; allow_with_approval, require_approval, deny, and unknown kinds NEVER execute or dispatch", async () => {
+describe("Stage 2/4: orchestrator fail-closed gate (D-4 / S4-D2 behavioral)", () => {
+  it("allow_with_approval NEVER executes without onDispatch or approvalId; with onDispatch it commits before execute", async () => {
     const tool: ToolDefinition = {
       name: "write_file",
       description: "w",
@@ -295,17 +295,25 @@ describe("Stage 2: D-4 orchestrator fail-closed gate (S2-3 behavioral)", () => {
     registry.register(tool);
     registry.seal();
 
-    const kinds: Array<{ decision: PermissionDecision; expectedStatus: string; shouldExecute: boolean }> = [
-      { decision: { kind: "allow", rule: "risk_within_autonomy", reason: "ok" }, expectedStatus: "success", shouldExecute: true },
-      { decision: { kind: "allow_with_approval", rule: "scoped_approval", reason: "approved", approvalId: "apr-1" }, expectedStatus: "approval_required", shouldExecute: false },
-      { decision: { kind: "require_approval", rule: "manual_confirmation_required", reason: "need approval" }, expectedStatus: "approval_required", shouldExecute: false },
-      { decision: { kind: "deny", rule: "denylist", reason: "denied" }, expectedStatus: "denied", shouldExecute: false },
-      { decision: { kind: "future_unknown_kind" as PermissionDecision["kind"], rule: "scoped_approval", reason: "mystery" }, expectedStatus: "approval_required", shouldExecute: false },
+    const cases: Array<{ label: string; decision: PermissionDecision; withHook: boolean; expectedStatus: string; shouldExecute: boolean }> = [
+      { label: "allow", decision: { kind: "allow", rule: "risk_within_autonomy", reason: "ok" }, withHook: false, expectedStatus: "success", shouldExecute: true },
+      { label: "allow_with_approval without onDispatch", decision: { kind: "allow_with_approval", rule: "scoped_approval", reason: "approved", approvalId: "apr-1" }, withHook: false, expectedStatus: "approval_required", shouldExecute: false },
+      { label: "allow_with_approval without approvalId", decision: { kind: "allow_with_approval", rule: "scoped_approval", reason: "approved" }, withHook: true, expectedStatus: "approval_required", shouldExecute: false },
+      { label: "allow_with_approval with onDispatch + approvalId", decision: { kind: "allow_with_approval", rule: "scoped_approval", reason: "approved", approvalId: "apr-1" }, withHook: true, expectedStatus: "success", shouldExecute: true },
+      { label: "require_approval", decision: { kind: "require_approval", rule: "manual_confirmation_required", reason: "need approval" }, withHook: true, expectedStatus: "approval_required", shouldExecute: false },
+      { label: "deny", decision: { kind: "deny", rule: "denylist", reason: "denied" }, withHook: true, expectedStatus: "denied", shouldExecute: false },
+      { label: "unknown kind", decision: { kind: "future_unknown_kind" as PermissionDecision["kind"], rule: "scoped_approval", reason: "mystery" }, withHook: true, expectedStatus: "approval_required", shouldExecute: false },
     ];
 
-    for (const { decision, expectedStatus, shouldExecute } of kinds) {
-      const execute = vi.fn<ToolExecutor["execute"]>(async () => ({ isError: false, content: "ran" }));
-      const onDispatch = vi.fn();
+    for (const { label, decision, withHook, expectedStatus, shouldExecute } of cases) {
+      const order: string[] = [];
+      const execute = vi.fn<ToolExecutor["execute"]>(async () => {
+        order.push("execute");
+        return { isError: false, content: "ran" };
+      });
+      const onDispatch = vi.fn((perm: PermissionDecision) => {
+        order.push(`onDispatch:${perm.kind}:${perm.approvalId ?? ""}`);
+      });
       const stubPe: PermissionEngine = { evaluate: async () => decision };
       const orch = new DefaultToolOrchestrator({
         registry,
@@ -315,11 +323,14 @@ describe("Stage 2: D-4 orchestrator fail-closed gate (S2-3 behavioral)", () => {
         dryRun: false,
       });
 
-      const res = await orch.invoke({ toolName: "write_file", args: {}, onDispatch });
-      expect(res.status, decision.kind).toBe(expectedStatus);
-      expect(res.executed, decision.kind).toBe(shouldExecute);
-      expect(execute, decision.kind).toHaveBeenCalledTimes(shouldExecute ? 1 : 0);
-      expect(onDispatch, decision.kind).toHaveBeenCalledTimes(shouldExecute ? 1 : 0);
+      const res = await orch.invoke({ toolName: "write_file", args: {}, ...(withHook ? { onDispatch } : {}) });
+      expect(res.status, label).toBe(expectedStatus);
+      expect(res.executed, label).toBe(shouldExecute);
+      expect(execute, label).toHaveBeenCalledTimes(shouldExecute ? 1 : 0);
+      expect(onDispatch, label).toHaveBeenCalledTimes(shouldExecute && withHook ? 1 : 0);
+      if (shouldExecute && withHook) {
+        expect(order, label).toEqual([`onDispatch:${decision.kind}:${decision.approvalId ?? ""}`, "execute"]);
+      }
     }
   });
 });

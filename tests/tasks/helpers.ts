@@ -51,6 +51,8 @@ export function makeEnv(opts: {
   toolTimeoutMs?: number;
   lockEnv?: LockEnvironment;
   dryRun?: boolean;
+  /** Optional hook run BEFORE onDispatch (simulates known pre-dispatch failure, e.g. disconnected). */
+  preDispatchFail?: Record<string, () => Error | undefined>;
 }) {
   const dir = opts.dir ?? tmpDataDir();
   const clock = opts.clock ?? new FakeClock();
@@ -62,7 +64,14 @@ export function makeEnv(opts: {
     logger: silentLogger,
     toolTimeoutMs: opts.toolTimeoutMs ?? 60_000,
     nativeExecutor: {
-      async execute(tool, args, { signal }) {
+      reportsDispatch: Boolean(opts.preDispatchFail),
+      async execute(tool, args, { signal, onDispatch }) {
+        const preErr = opts.preDispatchFail?.[tool.name]?.();
+        if (preErr) {
+          calls.push({ name: tool.name, args, signal });
+          throw preErr;
+        }
+        if (opts.preDispatchFail) onDispatch?.();
         calls.push({ name: tool.name, args, signal });
         const h = handlers[tool.name];
         return h ? h(args, { signal }) : { isError: false, content: `${tool.name}:${JSON.stringify(args)}` };

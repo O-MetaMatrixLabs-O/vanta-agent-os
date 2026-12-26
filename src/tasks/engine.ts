@@ -18,6 +18,7 @@ import type { JsonValue } from "../core/types.js";
 import { ModelError } from "../model/types.js";
 import { silentLogger, type Logger } from "../observability/logger.js";
 import type { ToolInvocationResult, ToolOrchestrator } from "../tools/orchestrator.js";
+import type { ApprovalContext } from "../tools/permissions.js";
 import type { ToolDefinition } from "../tools/registry.js";
 import { SleepAbortedError, systemClock, type Clock } from "./clock.js";
 import type { FileTaskStore } from "./store.js";
@@ -79,9 +80,17 @@ export type ApprovalBuildResult =
     }
   | { readonly ok: false; readonly reason: string };
 
-/** Port injected by the composition root (cli.ts) to build approval requests from current sealed security state. */
+/** Execution-time approval context produced from current sealed security state (Stage 4). */
+export interface ApprovalExecutionContext {
+  readonly approval?: ApprovalContext;
+  readonly frozenArgs: Record<string, JsonValue> | null;
+  readonly recomputedBindingHash: string | null;
+}
+
+/** Port injected by the composition root (cli.ts) to build approval requests & execution contexts from current sealed security state. */
 export interface ApprovalRequestBuilder {
   build(input: ApprovalBuildInput): ApprovalBuildResult;
+  prepareExecution?(input: ApprovalBuildInput & { readonly candidate?: TaskApprovalEntry }): ApprovalExecutionContext;
 }
 
 export interface TaskEngineOptions {
@@ -200,9 +209,19 @@ export class TaskEngine {
       if (t.status === TaskStatus.AWAITING_APPROVAL) {
         const idx = t.steps.findIndex((s) => s.status === "AWAITING_APPROVAL");
         const spec = t.definition.steps[idx];
-        if (!spec || spec.kind !== "tool") throw new TaskEngineError("no pending tool step");
-        const decision = await this.o.tools.authorize({ toolName: spec.tool, requestedBy: "system", sessionId: t.id });
-        if (decision.kind !== "allow") {
+        const stepRec = t.steps[idx];
+        if (!spec || spec.kind !== "tool" || !stepRec) throw new TaskEngineError("no pending tool step");
+        const attempt = stepRec.attempts + 1;
+        const prep = this.prepareStepApproval(t, spec, attempt);
+        t = prep.t;
+        const decision = await this.o.tools.authorize({
+          toolName: spec.tool,
+          requestedBy: "system",
+          sessionId: t.id,
+          ...(prep.execCtx?.approval ? { approval: prep.execCtx.approval } : {}),
+        });
+        t = this.invalidateIfBindingMismatch(t, prep.granted, prep.execCtx);
+        if (decision.kind !== "allow" && decision.kind !== "allow_with_approval") {
           t = this.emit(t, { type: "resume_rejected", at: this.clock.now(), stepId: spec.id, decision: decision.kind, reason: decision.reason });
           this.logger.warn("task.resume_rejected", { fields: { taskId: t.id, step: spec.id, decision: decision.kind, reason: decision.reason } });
           return t;
@@ -452,6 +471,59 @@ export class TaskEngine {
     return t;
   }
 
+  private prepareStepApproval(
+    t: TaskRecord,
+    spec: ToolStepSpec,
+    attempt: number,
+  ): { t: TaskRecord; granted?: TaskApprovalEntry; resolvedArgs?: Record<string, JsonValue>; execCtx?: ApprovalExecutionContext } {
+    const now = this.clock.now();
+    t = this.expireStaleForStep(t, spec.id, now);
+    const granted = Object.values(t.approvals ?? {}).find(
+      (a) => a.envelope.step.stepId === spec.id && a.state === "GRANTED",
+    );
+    if (!granted || !this.o.approvalBuilder?.prepareExecution) {
+      return { t, granted };
+    }
+    let resolvedArgs: Record<string, JsonValue>;
+    try {
+      resolvedArgs = resolveArgs(spec, t);
+    } catch {
+      return { t, granted };
+    }
+    const execCtx = this.o.approvalBuilder.prepareExecution({
+      taskId: t.id,
+      stepId: spec.id,
+      attempt,
+      toolName: spec.tool,
+      resolvedArgs,
+      rawArgs: spec.args,
+      stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+      simulated: (sid) => t.steps.find((x) => x.id === sid)?.simulated === true,
+      now,
+      candidate: granted,
+    });
+    return { t, granted, resolvedArgs, execCtx };
+  }
+
+  private invalidateIfBindingMismatch(
+    t: TaskRecord,
+    granted: TaskApprovalEntry | undefined,
+    execCtx: ApprovalExecutionContext | undefined,
+  ): TaskRecord {
+    if (!granted || !execCtx) return t;
+    if (execCtx.recomputedBindingHash !== granted.bindingHash) {
+      t = this.emit(t, {
+        type: "approval_invalidated",
+        at: this.clock.now(),
+        approvalId: granted.approvalId,
+        reason: "binding_mismatch",
+        oldHash: granted.bindingHash,
+        ...(execCtx.recomputedBindingHash ? { newHash: execCtx.recomputedBindingHash } : {}),
+      });
+    }
+    return t;
+  }
+
   // ------------------------------------------------------------ internals
 
   private async withLock(id: string, fn: (t: TaskRecord) => Promise<TaskRecord>): Promise<TaskRecord> {
@@ -496,10 +568,7 @@ export class TaskEngine {
         t = this.emit(t, { type: "step_finished", at, stepId: intent.stepId, status: "PENDING", countsAttempt: false, toolCall: false, activeMs: 0, error: "interrupted before dispatch; not executed" });
         return this.status(t, TaskStatus.PAUSED, "recovered_after_crash");
       }
-      if (intent.idempotent) {
-        t = this.emit(t, { type: "step_finished", at, stepId: intent.stepId, status: "PENDING", countsAttempt: true, toolCall: false, activeMs: 0, error: "interrupted; recovered (idempotent)" });
-        return this.status(t, TaskStatus.PAUSED, "recovered_after_crash");
-      }
+      // ADR-014 A4: once dispatched, unknown outcome is ALWAYS BLOCKED regardless of idempotency.
       t = this.emit(t, {
         type: "step_finished",
         at,
@@ -509,7 +578,7 @@ export class TaskEngine {
         toolCall: false,
         activeMs: 0,
         outcomeUnknown: true,
-        error: "process interrupted after dispatch of a non-idempotent step; outcome unknown",
+        error: "process interrupted after dispatch; outcome unknown",
       });
       return this.status(t, TaskStatus.BLOCKED, "outcome_unknown_after_crash");
     }
@@ -563,20 +632,32 @@ export class TaskEngine {
       if (t.usage.activeMs >= L.maxDurationMs) return { t: this.status(t, TaskStatus.FAILED, "budget_exceeded: wall clock"), continue: false };
       if (spec.kind === "tool" && t.usage.toolCalls >= L.maxToolCalls) return { t: this.status(t, TaskStatus.FAILED, "budget_exceeded: tool calls"), continue: false };
 
+      const attempt = rec().attempts + 1;
       let idempotent = true; // model steps: declared idempotent by step kind (D6)
       let args: Record<string, JsonValue> | undefined;
+      let useApproval = false;
+      let activeGranted: TaskApprovalEntry | undefined;
+      let activeApprovalCtx: ApprovalContext | undefined;
+
       if (spec.kind === "tool") {
-        // Pre-check under the CURRENT policy; no execution when not permitted.
-        const decision = await this.o.tools.authorize({ toolName: spec.tool, requestedBy: "system", sessionId: t.id });
+        // Pre-check under the CURRENT policy (+ any live GRANTED approval); no execution when not permitted.
+        const prep = this.prepareStepApproval(t, spec, attempt);
+        t = prep.t;
+        const decision = await this.o.tools.authorize({
+          toolName: spec.tool,
+          requestedBy: "system",
+          sessionId: t.id,
+          ...(prep.execCtx?.approval ? { approval: prep.execCtx.approval } : {}),
+        });
+        t = this.invalidateIfBindingMismatch(t, prep.granted, prep.execCtx);
         if (decision.kind === "require_approval") {
           t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "AWAITING_APPROVAL", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "approval_required", error: decision.reason });
           t = this.status(t, TaskStatus.AWAITING_APPROVAL, decision.reason);
           // SA-37: only the first eligible reach creates an automatic PENDING request.
           if (this.o.approvalBuilder && !hasAnyApprovalForStep(t, spec.id)) {
             const now = this.clock.now();
-            const attempt = rec().attempts + 1;
             try {
-              const resolvedArgs = resolveArgs(spec, t);
+              const resolvedArgs = prep.resolvedArgs ?? resolveArgs(spec, t);
               const built = this.o.approvalBuilder.build({
                 taskId: t.id,
                 stepId: spec.id,
@@ -607,15 +688,21 @@ export class TaskEngine {
           }
           return { t, continue: false };
         }
-        if (decision.kind !== "allow") {
+        if (decision.kind !== "allow" && decision.kind !== "allow_with_approval") {
           t = this.emit(t, { type: "step_finished", at: this.clock.now(), stepId: spec.id, status: "FAILED", countsAttempt: false, toolCall: false, activeMs: 0, resultStatus: "denied", error: decision.reason });
           return { t: this.status(t, TaskStatus.FAILED, `denied: ${decision.reason}`), continue: false };
         }
-        idempotent = this.o.toolMetadata.get(spec.tool)?.idempotent === true; // explicit only, never from risk
-        args = resolveArgs(spec, t);
+        idempotent = this.o.toolMetadata.get(spec.tool)?.idempotent === true; // descriptive metadata only (ADR-014 A4)
+        useApproval = decision.kind === "allow_with_approval";
+        if (useApproval) {
+          activeGranted = prep.granted;
+          activeApprovalCtx = prep.execCtx?.approval;
+          args = prep.execCtx?.frozenArgs ?? (prep.resolvedArgs ?? resolveArgs(spec, t));
+        } else {
+          args = prep.resolvedArgs ?? resolveArgs(spec, t);
+        }
       }
 
-      const attempt = rec().attempts + 1;
       t = this.emit(t, { type: "step_started", at: this.clock.now(), stepId: spec.id, attempt, idempotent });
 
       const attemptCtl = new AbortController();
@@ -628,24 +715,37 @@ export class TaskEngine {
       const started = this.clock.now();
       let outcome: Outcome;
       try {
-        outcome =
-          spec.kind === "tool"
-            ? classifyTool(
-                await this.o.tools.invoke({
-                  toolName: spec.tool,
-                  args,
-                  requestedBy: "system",
-                  sessionId: t.id,
-                  callId: `${spec.id}#${attempt}`,
-                  signal: attemptCtl.signal,
-                  // Durable checkpoint BEFORE the call is sent; if it fails, nothing is sent.
-                  onDispatch: () => {
-                    t = this.emit(t, { type: "step_dispatched", at: this.clock.now(), stepId: spec.id, attempt });
-                  },
-                }),
-                idempotent,
-              )
-            : await this.runModel(spec, t, attemptCtl.signal, attempt);
+        if (spec.kind === "tool") {
+          const toolResult = await this.o.tools.invoke({
+            toolName: spec.tool,
+            args,
+            requestedBy: "system",
+            sessionId: t.id,
+            callId: `${spec.id}#${attempt}`,
+            signal: attemptCtl.signal,
+            ...(useApproval && activeApprovalCtx ? { approval: activeApprovalCtx } : {}),
+            // Durable checkpoint + atomic approval consumption BEFORE the call is sent; if it throws, nothing is sent.
+            onDispatch: (perm) => {
+              t = this.emit(t, {
+                type: "step_dispatched",
+                at: this.clock.now(),
+                stepId: spec.id,
+                attempt,
+                ...(perm.kind === "allow_with_approval" && perm.approvalId && activeGranted
+                  ? { approvalId: perm.approvalId, bindingHash: activeGranted.bindingHash }
+                  : {}),
+              });
+            },
+          });
+          outcome = classifyTool(toolResult);
+          // S4-D3: pre-dispatch failure on an approval-authorized attempt (e.g. step_dispatched write
+          // failed SA-52 or MCP disconnected SA-58) preserves attempt count & GRANTED approval.
+          if (useApproval && toolResult.dispatched !== true && outcome.kind === "retry") {
+            outcome = { kind: "awaiting", reason: outcome.error };
+          }
+        } else {
+          outcome = await this.runModel(spec, t, attemptCtl.signal, attempt);
+        }
       } finally {
         cancelTimer();
         run.controller.signal.removeEventListener("abort", onRunAbort);
@@ -760,7 +860,7 @@ function resolveArgs(spec: ToolStepSpec, t: TaskRecord): Record<string, JsonValu
  * whether an external side effect occurred." Only a call that was DISPATCHED
  * and produced no established result is unknown. Everything else is known.
  */
-export function classifyTool(r: ToolInvocationResult, idempotent: boolean): Outcome {
+export function classifyTool(r: ToolInvocationResult): Outcome {
   const dispatched = r.dispatched === true;
   switch (r.status) {
     case "success":
@@ -773,18 +873,17 @@ export function classifyTool(r: ToolInvocationResult, idempotent: boolean): Outc
     case "skipped":
       return { kind: "fail", error: `${r.status}: ${r.error ?? ""}`, resultStatus: r.status, countsAttempt: r.status === "invalid_arguments", toolCall: false };
     case "cancelled":
-      if (dispatched && !idempotent) return { kind: "unknown", error: "cancelled after dispatch of a non-idempotent tool call", resultStatus: r.status };
-      return { kind: "cancelled", error: r.error ?? "cancelled", resultStatus: r.status, executed: dispatched, toolCall: dispatched };
+      // ADR-014 A4: once dispatched, cancellation leaves external outcome unknown → BLOCKED regardless of idempotency.
+      if (dispatched) return { kind: "unknown", error: "cancelled after dispatch; outcome unknown", resultStatus: r.status };
+      return { kind: "cancelled", error: r.error ?? "cancelled", resultStatus: r.status, executed: false, toolCall: false };
     case "timeout":
     case "tool_error":
       // A response was received and the tool said it failed: known failure.
       if (r.failureKind === "tool_reported") return { kind: "fail", error: r.error ?? "tool error", resultStatus: r.status, countsAttempt: true, toolCall: true };
       // Never sent (no executor, not connected, checkpoint failed, …): known, nothing happened. Safe to retry.
       if (!dispatched) return { kind: "retry", error: `not dispatched: ${r.error ?? r.status}`, resultStatus: r.status, toolCall: false };
-      // Sent, but no result established (timeout, transport drop, exception).
-      return idempotent
-        ? { kind: "retry", error: r.error ?? r.status, resultStatus: r.status, toolCall: true }
-        : { kind: "unknown", error: `${r.status} after dispatch of a non-idempotent tool call: ${r.error ?? ""}`, resultStatus: r.status };
+      // ADR-014 A4: sent, but no result established → BLOCKED regardless of idempotency.
+      return { kind: "unknown", error: `${r.status} after dispatch; outcome unknown: ${r.error ?? ""}`, resultStatus: r.status };
   }
 }
 

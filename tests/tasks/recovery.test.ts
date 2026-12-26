@@ -36,36 +36,46 @@ describe("crash recovery (ADR-014 §6, D5)", () => {
     expect(env.calls).toHaveLength(1); // the one original (crashed) call; unchanged
   });
 
-  it("T7 crash during an idempotent tool → PAUSED, no execution on read; explicit resume re-runs it", async () => {
+  it("T7 (ADR-014 A4) crash during a dispatched idempotent tool → BLOCKED (outcomeUnknown), no re-execution on resume", async () => {
     const { env, id } = await runUntilInFlight("read_a", [{ kind: "tool", id: "a", tool: "read_a", args: {} }]);
     const calls: ToolCallRecord[] = [];
     const next = makeEnv({ dir: env.dir, autonomy: 1, calls });
     expect(next.engine.get(id).status).toBe(TaskStatus.EXECUTING);
     expect(calls).toHaveLength(0);
     const r = await next.engine.resume(id);
-    expect(r.status).toBe(TaskStatus.COMPLETED);
-    expect(r.steps[0]!.attempts).toBe(2); // interrupted attempt is counted
-    expect(next.store.readEvents(id).some((e) => e.type === "status" && e.to === TaskStatus.PAUSED && e.reason === "recovered_after_crash")).toBe(true);
-    expect(calls).toHaveLength(1);
+    expect(r.status).toBe(TaskStatus.BLOCKED);
+    expect(r.steps[0]).toMatchObject({ status: "OUTCOME_UNKNOWN", outcomeUnknown: true, attempts: 1 });
+    expect(calls).toHaveLength(0);
+    expect((await next.engine.resume(id)).status).toBe(TaskStatus.BLOCKED);
+    expect(calls).toHaveLength(0);
   });
 
-  it("T17 no duplicate execution: completed steps are never re-run after crash + resume", async () => {
-    let n = 0;
-    const env = makeEnv({ autonomy: 1, handlers: { read_a: (a, c) => (a.text === "2" && ++n === 1 ? hangUntilAbort()(a, c) : { isError: false, content: "ok" }) } });
+  it("T17 no duplicate execution: completed steps are never re-run after pre-dispatch crash + resume", async () => {
+    const env = makeEnv({ autonomy: 1 });
     const t = env.engine.create({ name: "r", steps: ["1", "2", "3"].map((x) => ({ kind: "tool", id: `s${x}`, tool: "read_a", args: { text: x } })) });
-    void env.engine.start(t.id);
-    for (let i = 0; i < 100 && env.calls.length < 2; i++) await flush();
-    crash(env.dir, t.id);
+    // Simulate s1 succeeded, s2 started (dispatched: false) when process crashed.
+    env.store.append(t.id, { type: "status", at: 1, to: TaskStatus.EXECUTING });
+    env.store.append(t.id, { type: "step_started", at: 2, stepId: "s1", attempt: 1, idempotent: true });
+    env.store.append(t.id, { type: "step_dispatched", at: 3, stepId: "s1", attempt: 1 });
+    env.store.append(t.id, { type: "step_finished", at: 4, stepId: "s1", status: "SUCCEEDED", countsAttempt: true, toolCall: true, activeMs: 1, output: "ok" });
+    env.store.append(t.id, { type: "step_started", at: 5, stepId: "s2", attempt: 1, idempotent: true });
     const next = makeEnv({ dir: env.dir, autonomy: 1, calls: env.calls });
     expect((await next.engine.resume(t.id)).status).toBe(TaskStatus.COMPLETED);
-    expect(env.calls.map((c) => c.args.text)).toEqual(["1", "2", "2", "3"]);
+    expect(env.calls.map((c) => c.args.text)).toEqual(["2", "3"]);
   });
 
-  it("autonomy 0 resume after crash recovery still never executes a tool", async () => {
+  it("autonomy 0 resume after crash recovery (dispatched → BLOCKED; pre-dispatch → AWAITING_APPROVAL) never executes a tool", async () => {
     const { env, id } = await runUntilInFlight("read_a", [{ kind: "tool", id: "a", tool: "read_a", args: {} }]);
     const calls: ToolCallRecord[] = [];
     const next = makeEnv({ dir: env.dir, autonomy: 0, calls });
-    expect((await next.engine.resume(id)).status).toBe(TaskStatus.AWAITING_APPROVAL);
+    expect((await next.engine.resume(id)).status).toBe(TaskStatus.BLOCKED);
+    expect(calls).toHaveLength(0);
+
+    // Pre-dispatch crash at autonomy 0 recovers to PAUSED and then stops at AWAITING_APPROVAL with 0 executions.
+    const pre = env.engine.create({ name: "pre", steps: [{ kind: "tool", id: "a", tool: "read_a", args: {} }] });
+    env.store.append(pre.id, { type: "status", at: 1, to: TaskStatus.EXECUTING });
+    env.store.append(pre.id, { type: "step_started", at: 2, stepId: "a", attempt: 1, idempotent: true });
+    expect((await next.engine.resume(pre.id)).status).toBe(TaskStatus.AWAITING_APPROVAL);
     expect(calls).toHaveLength(0);
   });
 });

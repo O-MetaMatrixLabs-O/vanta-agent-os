@@ -250,7 +250,7 @@ export type TaskEvent =
   | { type: "status"; at: number; to: Phase2TaskStatus; reason?: string }
   | { type: "step_started"; at: number; stepId: string; attempt: number; idempotent: boolean }
   /** Checkpoint written immediately before the external call is sent. */
-  | { type: "step_dispatched"; at: number; stepId: string; attempt: number }
+  | { type: "step_dispatched"; at: number; stepId: string; attempt: number; approvalId?: string; bindingHash?: BindingHash }
   /** A stale lock from a dead / PID-reused owner was reclaimed (audit). */
   | { type: "lock_reclaimed"; at: number; previousOwner: JsonValue }
   /** A cross-process pause request was applied at a step boundary (audit). */
@@ -344,10 +344,23 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       t.openIntent = { stepId: e.stepId, attempt: e.attempt, idempotent: e.idempotent, dispatched: false };
       break;
     }
-    case "step_dispatched":
+    case "step_dispatched": {
       if (!t.openIntent || t.openIntent.stepId !== e.stepId) throw new Error("step_dispatched without matching intent");
+      if (e.approvalId !== undefined) {
+        const rec = t.approvals?.[e.approvalId];
+        if (!rec) throw new Error(`unknown approval ${e.approvalId}`);
+        approvalTransition(rec.state, "CONSUMED");
+        if (rec.envelope.step.stepId !== e.stepId || rec.envelope.step.attempt !== e.attempt) {
+          throw new Error(`approval ${e.approvalId} does not match step ${e.stepId} attempt ${e.attempt}`);
+        }
+        if (e.bindingHash !== rec.bindingHash) {
+          throw new Error(`bindingHash mismatch for approval ${e.approvalId}`);
+        }
+        t.approvals![e.approvalId] = { ...rec, state: "CONSUMED" };
+      }
       t.openIntent.dispatched = true;
       break;
+    }
     case "lock_reclaimed":
     case "pause_request_consumed":
     case "log_tail_repaired":
