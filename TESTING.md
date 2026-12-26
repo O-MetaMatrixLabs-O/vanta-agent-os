@@ -146,6 +146,17 @@ Mutation checks: 13 injected violations (orchestrator fall-through, PE side-effe
 
 Mutation checks: 10 injected violations (`approve` auto-calling `resume()`, `--hash` skipping prefix check, `approve` skipping `withLock`, `approve` allowing `BLOCKED`, `VANTA_APPROVAL_MAX_RISK` clamp loosened to 4, `VANTA_APPROVAL_TTL_MS` unclamped, `engine.ts` importing `security/`, `cli-task.ts` using `JSON.parse`, `escapeForDisplay` unescaped, `cancel()` leaving `GRANTED` active) were each caught, then reverted.
 
+### Stage 4 ADR-014 A4 conformance & Scoped Approvals atomic consumption/execution tests (ADR-017)
+
+| Item | Test |
+|---|---|
+| ADR-014 A4 conformance: post-dispatch crash, timeout, exception, cancel, and wall-clock abort on idempotent tools → `BLOCKED` (`outcomeUnknown: true`), no retry/replay | `tasks/engine.test.ts`, `tasks/recovery.test.ts`, `tasks/outcome.test.ts` (`OU-10…OU-12`) |
+| `SA-49…SA-63`, `SA-82`, `SA-32`, `SA-36`, `SA-84`: atomic `GRANTED → CONSUMED` in `step_dispatched` persisted before execute, double-consume rejected, lock race, disk-full & pre-send failure preserving `GRANTED`, crash before consumption & torn `step_dispatched`, crash/timeout after approved send → `BLOCKED` + unapprovable, Step 9 schema fail before Step 10 consume, `isError` → `FAILED` + `CONSUMED`, lazy expiry, binding mismatch invalidation without auto re-request, policy-now-allows without consuming | `tasks/approval-execution.test.ts` |
+| Stage 2 O-4 E2E: deep-frozen canonical `authReq.args` validated by `AjvArgumentValidator` and dispatched over `InMemoryTransport` MCP | `tasks/approval-execution.test.ts` |
+| `S4-1…S4-4`: A4 structural conformance in `engine.ts`, orchestrator `allow_with_approval` `onDispatch` gate & Step 9 → Step 10 → Step 11 ordering, Phase 1 `runtime.ts` isolation, `CONSUMED` only in `step_dispatched` via `approvalTransition` | `architecture.test.ts` |
+
+Mutation checks: 10 injected violations (orchestrator allowing `allow_with_approval` without `onDispatch`, `markDispatched` before `validator.validate`, omitting `approvalId` from `step_dispatched`, skipping `approvalTransition` on `CONSUMED`, re-enabling A4 `recover`/`classifyTool` timeout/cancel deviations, passing mutable `resolvedArgs` instead of `frozenArgs`, dropping `S4-D3` pre-dispatch preservation, `engine.ts` importing `src/security/`) were each caught, then reverted.
+
 ### Phase 2.1 hardening tests (ADR-015)
 
 | Item | Test (`tasks/hardening.test.ts`) |

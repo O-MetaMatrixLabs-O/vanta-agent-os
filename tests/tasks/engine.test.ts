@@ -82,13 +82,13 @@ describe("Task Engine: classification, retries, idempotency (D5, D6)", () => {
     expect(env.calls).toHaveLength(1);
   });
 
-  it("T11a timeout on an explicitly idempotent tool is retried (backoff via fake clock)", async () => {
-    let n = 0;
-    const env = makeEnv({ autonomy: 1, toolTimeoutMs: 20, handlers: { read_a: (a, c) => (++n === 1 ? hangUntilAbort()(a, c) : { isError: false, content: "ok" }) } });
+  it("T11a (ADR-014 A4) timeout after dispatch on an explicitly idempotent tool → OUTCOME_UNKNOWN, BLOCKED, no retry", async () => {
+    const env = makeEnv({ autonomy: 1, toolTimeoutMs: 20, handlers: { read_a: hangUntilAbort() } });
     const r = await env.engine.start(env.engine.create(def(tool("a", "read_a"))).id);
-    expect(r.status).toBe(TaskStatus.COMPLETED);
-    expect(r.steps[0]).toMatchObject({ status: "SUCCEEDED", attempts: 2 });
-    expect(env.clock.sleeps).toEqual([1000]);
+    expect(r.status).toBe(TaskStatus.BLOCKED);
+    expect(r.steps[0]).toMatchObject({ status: "OUTCOME_UNKNOWN", outcomeUnknown: true, attempts: 1 });
+    expect(env.calls).toHaveLength(1);
+    expect(env.clock.sleeps).toEqual([]);
   });
 
   it("T11b timeout on a non-idempotent tool → OUTCOME_UNKNOWN, BLOCKED, no retry", async () => {
@@ -119,7 +119,7 @@ describe("Task Engine: classification, retries, idempotency (D5, D6)", () => {
 
 describe("Task Engine: limits (D4), each enforced", () => {
   it("LIMIT-1 attempts per step (tool): exhausted → FAILED retries_exhausted", async () => {
-    const env = makeEnv({ autonomy: 1, limits: { maxAttemptsPerStep: 2 }, handlers: { read_a: () => { throw new Error("flaky"); } } });
+    const env = makeEnv({ autonomy: 1, limits: { maxAttemptsPerStep: 2 }, preDispatchFail: { read_a: () => new Error("flaky pre-dispatch") } });
     const r = await env.engine.start(env.engine.create(def(tool("a", "read_a"))).id);
     expect(r.status).toBe(TaskStatus.FAILED);
     expect(r.statusReason).toMatch(/retries_exhausted/);
@@ -127,7 +127,7 @@ describe("Task Engine: limits (D4), each enforced", () => {
   });
 
   it("LIMIT-2 attempts per task: exhausted → FAILED budget_exceeded", async () => {
-    const env = makeEnv({ autonomy: 1, limits: { maxAttemptsPerStep: 5, maxAttemptsTotal: 3 }, handlers: { read_a: () => { throw new Error("flaky"); } } });
+    const env = makeEnv({ autonomy: 1, limits: { maxAttemptsPerStep: 5, maxAttemptsTotal: 3 }, preDispatchFail: { read_a: () => new Error("flaky pre-dispatch") } });
     const r = await env.engine.start(env.engine.create(def(tool("a", "read_a"))).id);
     expect(r.status).toBe(TaskStatus.FAILED);
     expect(r.statusReason).toBe("budget_exceeded: task attempts");
@@ -143,7 +143,7 @@ describe("Task Engine: limits (D4), each enforced", () => {
     expect(r.steps[2]!.status).toBe("PENDING");
   });
 
-  it("LIMIT-4a wall clock: in-flight idempotent step is aborted → FAILED budget_exceeded (fake clock)", async () => {
+  it("LIMIT-4a (ADR-014 A4) wall clock abort during a dispatched idempotent tool → BLOCKED (outcomeUnknown), counters persist", async () => {
     const clock = new FakeClock();
     const env = makeEnv({
       autonomy: 1,
@@ -152,8 +152,8 @@ describe("Task Engine: limits (D4), each enforced", () => {
       handlers: { read_a: (a, c) => { const p = hangUntilAbort()(a, c); clock.advance(6000); return p; } },
     });
     const r = await env.engine.start(env.engine.create(def(tool("a", "read_a"), tool("b", "read_a"))).id);
-    expect(r.status).toBe(TaskStatus.FAILED);
-    expect(r.statusReason).toBe("budget_exceeded: wall clock");
+    expect(r.status).toBe(TaskStatus.BLOCKED);
+    expect(r.steps[0]!.outcomeUnknown).toBe(true);
     expect(env.calls[0]!.signal.aborted).toBe(true);
     expect(env.calls).toHaveLength(1);
     expect(new FileTaskStore(env.dir).load(r.id).usage.activeMs).toBeGreaterThanOrEqual(5000); // counters persist
@@ -168,7 +168,7 @@ describe("Task Engine: limits (D4), each enforced", () => {
   });
 
   it("LIMIT-4c wall clock already spent → next attempt refused", async () => {
-    const env = makeEnv({ autonomy: 1, limits: { maxDurationMs: 1000, maxAttemptsPerStep: 5 }, handlers: { read_a: () => { throw new Error("flaky"); } } });
+    const env = makeEnv({ autonomy: 1, limits: { maxDurationMs: 1000, maxAttemptsPerStep: 5 }, preDispatchFail: { read_a: () => new Error("flaky pre-dispatch") } });
     const r = await env.engine.start(env.engine.create(def(tool("a", "read_a"))).id);
     expect(r.status).toBe(TaskStatus.FAILED); // 1s backoff consumes the budget
     expect(r.statusReason).toBe("budget_exceeded: wall clock");
@@ -294,7 +294,7 @@ describe("Task Engine: cancellation (D5)", () => {
     expect(env.calls).toHaveLength(0);
   });
 
-  it("T13/T25b abort reaches the MCP server handler; idempotent MCP tool cancel → CANCELLED (clean)", async () => {
+  it("T13/T25b (ADR-014 A4) abort reaches the MCP server handler; dispatched idempotent MCP tool cancel → BLOCKED (outcomeUnknown)", async () => {
     const h = createHarness({ policy: { autonomyLevel: 1 } });
     let serverSignal: AbortSignal | undefined;
     const server = new McpServer({ name: "wait", version: "0.0.0" });
@@ -314,8 +314,8 @@ describe("Task Engine: cancellation (D5)", () => {
     await engine.cancel(t.id);
     const r = await p;
     await waitFor(() => serverSignal!.aborted);
-    expect(r.status).toBe(TaskStatus.CANCELLED);
-    expect(r.steps[0]!.outcomeUnknown).toBeUndefined();
+    expect(r.status).toBe(TaskStatus.BLOCKED);
+    expect(r.steps[0]).toMatchObject({ status: "OUTCOME_UNKNOWN", outcomeUnknown: true });
     await h.gateway.close();
   });
 
@@ -337,7 +337,7 @@ describe("Task Engine: cancellation (D5)", () => {
 
   it("T25c cancel between attempts (during backoff) and of a non-running task → CANCELLED", async () => {
     const clock = new FakeClock();
-    const env = makeEnv({ autonomy: 1, clock, handlers: { read_a: () => { throw new Error("flaky"); } } });
+    const env = makeEnv({ autonomy: 1, clock, preDispatchFail: { read_a: () => new Error("flaky pre-dispatch") } });
     const t = env.engine.create(def(tool("a", "read_a")));
     const origSleep = clock.sleep.bind(clock);
     clock.sleep = async (ms, signal) => {

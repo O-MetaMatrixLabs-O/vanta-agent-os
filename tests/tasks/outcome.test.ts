@@ -7,7 +7,7 @@ import { FakeClock } from "../../src/tasks/clock.js";
 import { TaskEngine } from "../../src/tasks/engine.js";
 import { FileTaskStore } from "../../src/tasks/store.js";
 import { createHarness } from "../helpers/fakes.js";
-import { DEFAULT_LIMITS, makeEnv, tmpDataDir } from "./helpers.js";
+import { DEFAULT_LIMITS, hangUntilAbort, makeEnv, tmpDataDir } from "./helpers.js";
 
 const one = (tool: string, args: Record<string, unknown> = {}) => ({ name: "o", steps: [{ kind: "tool", id: "s", tool, args }] });
 
@@ -145,5 +145,36 @@ describe("outcomeUnknown: known vs unknown (addendum 2026-10-07)", () => {
     expect(env.calls).toHaveLength(0);
     expect(r.status).toBe(TaskStatus.FAILED);
     expect(r.steps[0]!.outcomeUnknown).toBeUndefined();
+  });
+
+  it("OU-10 (ADR-014 A4) timeout AFTER dispatch on an idempotent tool → BLOCKED + outcomeUnknown", async () => {
+    const env = makeEnv({ autonomy: 1, toolTimeoutMs: 25, handlers: { read_a: hangUntilAbort() } });
+    const t = env.engine.create(one("read_a"));
+    const r = await env.engine.start(t.id);
+    expect(r.status).toBe(TaskStatus.BLOCKED);
+    expect(r.steps[0]).toMatchObject({ status: "OUTCOME_UNKNOWN", outcomeUnknown: true });
+    expect(dispatchedEvents(env.store, t.id)).toBe(1);
+    expect(env.calls).toHaveLength(1);
+  });
+
+  it("OU-11 (ADR-014 A4) exception AFTER dispatch on an idempotent tool → BLOCKED + outcomeUnknown", async () => {
+    const env = makeEnv({ autonomy: 1, handlers: { read_a: () => { throw new Error("transport drop"); } } });
+    const t = env.engine.create(one("read_a"));
+    const r = await env.engine.start(t.id);
+    expect(r.status).toBe(TaskStatus.BLOCKED);
+    expect(r.steps[0]).toMatchObject({ status: "OUTCOME_UNKNOWN", outcomeUnknown: true });
+    expect(env.calls).toHaveLength(1);
+  });
+
+  it("OU-12 (ADR-014 A4) crash AFTER dispatch on an idempotent tool → BLOCKED + outcomeUnknown, zero re-execution", async () => {
+    const env = makeEnv({ autonomy: 4 });
+    const t = env.engine.create(one("read_a"));
+    env.store.append(t.id, { type: "status", at: 1, to: TaskStatus.EXECUTING });
+    env.store.append(t.id, { type: "step_started", at: 2, stepId: "s", attempt: 1, idempotent: true });
+    env.store.append(t.id, { type: "step_dispatched", at: 3, stepId: "s", attempt: 1 });
+    const r = await env.engine.resume(t.id);
+    expect(r.status).toBe(TaskStatus.BLOCKED);
+    expect(r.steps[0]!.outcomeUnknown).toBe(true);
+    expect(env.calls).toHaveLength(0);
   });
 });

@@ -21,7 +21,8 @@ import { timeServerStdioConfig } from "./mcp/servers/time-server-config.js";
 import { OllamaProvider } from "./model/providers/ollama.js";
 import { ModelError } from "./model/types.js";
 import { createLogger } from "./observability/logger.js";
-import { buildAuthorizationRequest } from "./security/approval-context.js";
+import type { JsonValue } from "./core/types.js";
+import { buildAuthorizationRequest, toApprovalContext } from "./security/approval-context.js";
 import { newRequestNonce, type BindingHash } from "./security/approval-types.js";
 import { createPolicySnapshot } from "./security/policy-snapshot.js";
 import { createSecuritySetup } from "./security/setup.js";
@@ -191,6 +192,39 @@ async function runTaskCli(argv: string[]): Promise<number> {
           bindingHash: authReq.evidence.recomputedBindingHash as BindingHash,
           expiresAt: input.now + ttlMs,
           schemaCheck: validation.ok ? { ok: true } : { ok: false, errors: validation.errors },
+        };
+      },
+      prepareExecution(input) {
+        if (!input.candidate) return { frozenArgs: null, recomputedBindingHash: null };
+        const tool = security.registry.get(input.toolName);
+        if (!tool) return { frozenArgs: null, recomputedBindingHash: null };
+        const authReq = buildAuthorizationRequest({
+          taskId: input.taskId,
+          stepId: input.stepId,
+          attempt: input.attempt,
+          policy: security.policy,
+          tool,
+          resolvedArgs: input.resolvedArgs,
+          rawArgs: input.rawArgs,
+          stepKinds: input.stepKinds,
+          simulated: input.simulated,
+          requestNonce: input.candidate.envelope.requestNonce,
+          now: input.now,
+        });
+        const c = input.candidate;
+        return {
+          approval: toApprovalContext(authReq, {
+            approvalId: c.approvalId,
+            state: c.state,
+            taskId: c.envelope.task.taskId,
+            stepId: c.envelope.step.stepId,
+            attempt: c.envelope.step.attempt,
+            bindingHash: c.bindingHash,
+            requestedAt: c.requestedAt,
+            expiresAt: c.expiresAt,
+          }),
+          frozenArgs: authReq.args as Record<string, JsonValue> | null,
+          recomputedBindingHash: authReq.evidence.recomputedBindingHash,
         };
       },
     };

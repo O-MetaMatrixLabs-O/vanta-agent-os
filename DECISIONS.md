@@ -255,3 +255,11 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 - **S3-D4:** Optional `--ttl <seconds>` on `task request-approval` (clamped `[60s, 24h]`) alongside `VANTA_APPROVAL_TTL_MS` (`[60s, 24h]`, default 15m) and `VANTA_APPROVAL_MAX_RISK` (`[0, 3]`, default 2).
 - **S3-D5:** Wire Stage 1 `parseStrictJson` into `cli-task.ts` for `task run <file.json>`.
 - **S3-D6:** Skip MCP connection in `cli.ts` for `approvals`, `approve`, `reject`, `revoke` (connect only for `run`, `resume`, `request-approval`).
+
+### Stage 4 — ADR-014 A4 conformance & Scoped Approvals atomic consumption/execution: **Approved for implementation by owner (S4-D1…S4-D6); PR pending owner review.**
+- **S4-D1:** Land ADR-014 A4 runtime conformance (all 3 `engine.ts` deviations + test updates) as Part A of Stage 4 (ADR-017 B4).
+- **S4-D2:** Orchestrator Option 1 (`approval?: ApprovalContext` on `ToolInvocationRequest`/`authorize`, `onDispatch?: (permission) => void`, fail-closed gate requiring `onDispatch` + `approvalId` for `allow_with_approval`, Step 9 validation strictly before Step 10 `markDispatched`).
+- **S4-D3:** Pre-dispatch failure (`!dispatched`) on an approval-authorized attempt records `countsAttempt: false` and stops in `AWAITING_APPROVAL` (preserving `GRANTED` for `attempt: 1`) instead of auto-retrying into `attempt: 2`.
+- **S4-D4:** Keep full ADR-017 §8 `authorization` audit block (`IDEA-017` / `SA-77`) in Stage 5; Stage 4 writes `approvalId` & `bindingHash` on `step_dispatched`.
+- **S4-D5:** Keep `risk_exceeds_autonomy` at autonomy ≥ 1 as `FAILED` in Stage 4 (matching Stage 2 D-9).
+- **S4-D6:** Update operational docs (`ARCHITECTURE.md`, `TESTING.md`, `CHANGELOG.md`, `DECISIONS.md`, `PROJECT_STATE.md`); leave merged ADRs (`docs/adr/**`) untouched.

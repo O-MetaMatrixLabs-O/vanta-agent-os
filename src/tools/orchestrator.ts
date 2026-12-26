@@ -12,7 +12,7 @@
 
 import type { JsonValue } from "../core/types.js";
 import { silentLogger, type Logger } from "../observability/logger.js";
-import type { PermissionDecision, PermissionEngine } from "./permissions.js";
+import type { ApprovalContext, PermissionDecision, PermissionEngine } from "./permissions.js";
 import type { ToolDefinition, ToolRegistry } from "./registry.js";
 import { AjvArgumentValidator, type ArgumentValidator } from "./validation.js";
 
@@ -34,11 +34,17 @@ export interface ToolInvocationRequest {
    */
   signal?: AbortSignal;
   /**
+   * Optional scoped-approval context (ADR-017 Stage 4). Passed as data to the
+   * Permission Engine; never decides authorization on its own.
+   */
+  readonly approval?: ApprovalContext;
+  /**
    * Called synchronously immediately BEFORE the external call is dispatched
    * (e.g. right before the MCP request is sent). If it throws, the call is
-   * not dispatched. Used by the Task Engine to checkpoint "dispatched".
+   * not dispatched. Required for `allow_with_approval` so atomic consumption
+   * is durably persisted before any external side effect.
    */
-  onDispatch?: () => void;
+  onDispatch?: (permission: PermissionDecision) => void;
 }
 
 /** Why a failed execution failed. Lets callers tell a tool-reported error from an unknown outcome. */
@@ -114,7 +120,7 @@ export interface ToolOrchestrator {
    * permitted right now, exactly as `invoke` would ask, without validating
    * or executing anything. `invoke` always re-checks independently.
    */
-  authorize?(request: Pick<ToolInvocationRequest, "toolName" | "requestedBy" | "sessionId">): Promise<PermissionDecision>;
+  authorize?(request: Pick<ToolInvocationRequest, "toolName" | "requestedBy" | "sessionId" | "approval">): Promise<PermissionDecision>;
 }
 
 export interface DefaultToolOrchestratorOptions {
@@ -182,16 +188,27 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
         error: `${permission.reason}. No approval mechanism exists yet; not executed. Changing autonomy is configuration, not approval.`,
       });
     }
-    if (permission.kind !== "allow") {
-      // Fail closed (Stage 2, D-4): allow_with_approval (and any future non-allow
-      // kind) cannot execute until atomic consumption is wired in Stage 4.
+    if (permission.kind === "allow_with_approval") {
+      // Fail closed (Stage 4, S4-D2): allow_with_approval may execute ONLY when
+      // a synchronous pre-dispatch consumption hook is provided and approvalId is present.
+      if (typeof request.onDispatch !== "function" || typeof permission.approvalId !== "string" || permission.approvalId.length === 0) {
+        return finish({
+          ok: false,
+          status: "approval_required",
+          taskState: "AWAITING_APPROVAL",
+          executed: false,
+          permission,
+          error: `${permission.reason}. Scoped approval requires a durable pre-dispatch consumption hook; not executed.`,
+        });
+      }
+    } else if (permission.kind !== "allow") {
       return finish({
         ok: false,
         status: "approval_required",
         taskState: "AWAITING_APPROVAL",
         executed: false,
         permission,
-        error: `${permission.reason}. Approval consumption is not available yet (Stage 4); not executed.`,
+        error: `${permission.reason}. Unrecognized permission decision; not executed.`,
       });
     }
 
@@ -237,7 +254,7 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
     let dispatched = false;
     const markDispatched = () => {
       if (dispatched) return;
-      request.onDispatch?.(); // may throw → call is not dispatched
+      request.onDispatch?.(permission); // may throw → call is not dispatched
       dispatched = true;
     };
     const controller = new AbortController();
@@ -312,7 +329,7 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
   }
 
   async authorize(
-    request: Pick<ToolInvocationRequest, "toolName" | "requestedBy" | "sessionId">,
+    request: Pick<ToolInvocationRequest, "toolName" | "requestedBy" | "sessionId" | "approval">,
   ): Promise<PermissionDecision> {
     const tool = this.options.registry.get(request.toolName);
     return this.options.permissions.evaluate({
@@ -323,6 +340,7 @@ export class DefaultToolOrchestrator implements ToolOrchestrator {
       requestedBy: request.requestedBy ?? "model",
       dryRun: this.dryRun,
       sessionId: request.sessionId,
+      ...(request.approval !== undefined ? { approval: request.approval } : {}),
     });
   }
 

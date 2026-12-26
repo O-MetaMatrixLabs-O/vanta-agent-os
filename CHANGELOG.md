@@ -8,6 +8,16 @@ once releases begin.
 
 ## [Unreleased]
 
+### Stage 4 — ADR-014 A4 conformance & Scoped Approvals atomic consumption/execution (ADR-017, S4-D1…S4-D6)
+
+- **Fixed (ADR-014 A4 conformance, blocker B4):** Removed all three post-dispatch idempotency deviations in `src/tasks/engine.ts` (`recover`, `classifyTool` cancel, `classifyTool` timeout/exception). Any unknown outcome after `step_dispatched` now enters `BLOCKED` (`outcomeUnknown: true`) regardless of tool idempotency.
+- **Changed:**
+  - `src/tools/orchestrator.ts`: added optional `approval?: ApprovalContext` to `ToolInvocationRequest`/`authorize()`, passed `PermissionDecision` to `onDispatch`, gated `allow_with_approval` on a synchronous `onDispatch` hook + non-empty `approvalId`, and enforced Step 9 schema validation before Step 10 `markDispatched`.
+  - `src/tasks/types.ts`: added optional `approvalId` and `bindingHash` to `step_dispatched` and atomic `GRANTED → CONSUMED` reduction via Stage 1 `approvalTransition`.
+  - `src/tasks/engine.ts` & `src/cli.ts`: added `prepareExecution` to `ApprovalRequestBuilder` (zero `security/` imports in `engine.ts`), wired approval-aware `resume`/`runStep` with frozen `authReq.args`, lazy expiry, binding-mismatch `approval_invalidated` (zero auto re-request), policy-now-allows without consumption, and pre-dispatch failure preservation (`S4-D3`).
+- **Added (tests):** `tests/tasks/approval-execution.test.ts` (`SA-49…SA-63`, `SA-82`, `SA-32`, `SA-36`, `SA-84`, O-4 frozen args over `InMemoryTransport` MCP); `tests/tasks/outcome.test.ts` (`OU-10…OU-12`); `tests/architecture.test.ts` (`S4-1…S4-4`). Updated A4-affected tests in `tests/tasks/engine.test.ts`, `tests/tasks/recovery.test.ts`, and `tests/security/permission-approval.test.ts`.
+- **Not changed:** `src/tools/permissions.ts`, Stage 1/2 security modules & frozen vectors, `src/core/runtime.ts`, `docs/adr/**`, dependencies.
+
 ### Stage 3 — Scoped Approvals CLI lifecycle & persistence (ADR-017, S3-D1…S3-D6)
 
 - **Added:** CLI subcommands `vanta task approvals [id]`, `request-approval <id> <step> [--ttl <sec>]`, `approve <id> <step> --hash <prefix>`, `reject <id> <step> [--reason <text>]`, and `revoke <id> <approvalId> [--reason <text>]` in `src/cli-task.ts`, with `\uXXXX` escaping for control/non-ASCII/bidi characters.
