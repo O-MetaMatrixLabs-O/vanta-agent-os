@@ -19,6 +19,7 @@
 
 import { readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
+import { clampLoopLimit, loadLoopLimits, type LoopLimits } from "./config/schema.js";
 import { CanonicalizationError, canonicalize, parseStrictJson } from "./security/canonicalization.js";
 import type { PolicySnapshot } from "./security/policy-snapshot.js";
 import { TaskEngineError, type TaskEngine } from "./tasks/engine.js";
@@ -35,7 +36,7 @@ export const TASK_EXIT: Record<string, number> = {
 };
 
 const USAGE =
-  "Usage: npm run vanta -- task run <file.json> | task status [id] | task resume <id> | task pause <id> | " +
+  "Usage: npm run vanta -- task run <file.json> | task goal \"<goal>\" [--max-cycles <n>] [--max-tokens <n>] [--name <text>] | task status [id] | task resume <id> | task pause <id> | " +
   "task approvals [id] | task request-approval <id> <step> [--ttl <sec>] | " +
   "task approve <id> <step> --hash <prefix> | task reject <id> <step> [--reason <text>] | " +
   "task revoke <id> <approvalId> [--reason <text>]\n";
@@ -114,10 +115,21 @@ export function formatApproval(
 }
 
 export function formatTask(t: TaskRecord): string {
+  const modeTag = t.mode === "goal" ? " [goal]" : "";
   const lines = [
-    `task ${t.id} (${t.name}): ${t.status}${t.statusReason ? ` — ${t.statusReason}` : ""}${t.simulated ? " [SIMULATED: contains dry-run steps that were NOT executed]" : ""}`,
+    `task ${t.id} (${escapeForDisplay(t.name)})${modeTag}: ${t.status}${t.statusReason ? ` — ${escapeForDisplay(t.statusReason)}` : ""}${t.simulated ? " [SIMULATED: contains dry-run steps that were NOT executed]" : ""}`,
     `  usage: attempts ${t.usage.attemptsTotal}/${t.limits.maxAttemptsTotal}, tool calls ${t.usage.toolCalls}/${t.limits.maxToolCalls}, active ${Math.round(t.usage.activeMs / 1000)}s/${Math.round(t.limits.maxDurationMs / 1000)}s`,
   ];
+  if (t.mode === "goal") {
+    if (t.goal) lines.push(`  goal: ${escapeForDisplay(t.goal)}`);
+    if (t.loopLimits && t.loopUsage) {
+      lines.push(
+        `  loop: cycles ${t.loopUsage.cycles}/${t.loopLimits.maxCycles}, modelCalls ${t.loopUsage.modelCalls}/${t.loopLimits.maxModelCalls}, tokens ${t.loopUsage.tokensUsed}/${t.loopLimits.maxTokens}, consecutiveErrors ${t.loopUsage.consecutiveErrors}/${t.loopLimits.maxConsecutiveErrors}`,
+      );
+    }
+    if (t.stopReason) lines.push(`  stopReason: ${escapeForDisplay(t.stopReason)}`);
+    if (t.finalAnswer !== undefined) lines.push(`  answer: ${escapeForDisplay(t.finalAnswer)}`);
+  }
   for (const s of t.steps) {
     const extra =
       (s.outcomeUnknown ? " outcomeUnknown=true" : "") +
@@ -152,15 +164,49 @@ function explain(t: TaskRecord, autonomyLevel: number): string {
  * displayed autonomy and ceiling equal the enforced ones (Stage 0 / Stage 3). A bare
  * number is still accepted for backward compatibility (tests); production passes the snapshot.
  */
+/**
+ * Parse `vanta task goal "<goal>" [--max-cycles <n>] [--max-tokens <n>] [--name <text>]`.
+ * Clamps numeric overrides strictly via clampLoopLimit (P4-D5); rejects unknown/forbidden flags.
+ */
+export function parseGoalCliArgs(
+  argvAfterCmd: string[],
+  baseLimits: LoopLimits = loadLoopLimits(),
+): { ok: true; goal: string; name?: string; loopLimits: LoopLimits } | { ok: false; error: string } {
+  const [goalRaw, ...rest] = argvAfterCmd;
+  if (!goalRaw || goalRaw.startsWith("--") || goalRaw.trim().length === 0) {
+    return { ok: false, error: USAGE };
+  }
+  const flags = parseFlags(rest, new Set(["--max-cycles", "--max-tokens", "--name"]));
+  if (!flags) return { ok: false, error: USAGE };
+  const limits: LoopLimits = { ...baseLimits };
+  if (flags["--max-cycles"] !== undefined) {
+    const n = Number(flags["--max-cycles"]);
+    if (!Number.isInteger(n) || n <= 0) {
+      return { ok: false, error: "[vanta] --max-cycles must be a positive integer\n" };
+    }
+    limits.maxCycles = clampLoopLimit("maxCycles", n);
+  }
+  if (flags["--max-tokens"] !== undefined) {
+    const n = Number(flags["--max-tokens"]);
+    if (!Number.isInteger(n) || n <= 0) {
+      return { ok: false, error: "[vanta] --max-tokens must be a positive integer\n" };
+    }
+    limits.maxTokens = clampLoopLimit("maxTokens", n);
+  }
+  const name = flags["--name"]?.trim();
+  return { ok: true, goal: goalRaw.trim(), ...(name ? { name } : {}), loopLimits: limits };
+}
+
 export async function taskMain(
   argv: string[],
   engine: () => Promise<TaskEngine>,
   policy: Pick<PolicySnapshot, "autonomyLevel" | "approvalMaxRisk"> | Pick<PolicySnapshot, "autonomyLevel"> | number,
+  defaultLoopLimits?: LoopLimits,
 ): Promise<number> {
   const autonomyLevel = typeof policy === "number" ? policy : policy.autonomyLevel;
   const ceiling = typeof policy === "number" ? 2 : "approvalMaxRisk" in policy ? policy.approvalMaxRisk : 2;
   try {
-    return await taskCommand(argv, engine, autonomyLevel, ceiling);
+    return await taskCommand(argv, engine, autonomyLevel, ceiling, defaultLoopLimits);
   } catch (err) {
     if (err instanceof TaskLockedError) {
       process.stderr.write(`[vanta] ${err.message}\n`);
@@ -180,7 +226,7 @@ function parseFlags(rest: string[], allowed: ReadonlySet<string>): Record<string
   return out;
 }
 
-async function taskCommand(argv: string[], engine: () => Promise<TaskEngine>, autonomyLevel: number, ceiling: number): Promise<number> {
+async function taskCommand(argv: string[], engine: () => Promise<TaskEngine>, autonomyLevel: number, ceiling: number, defaultLoopLimits?: LoopLimits): Promise<number> {
   const [cmd, arg, arg2, ...rest] = argv;
 
   if (cmd === "approvals") {
@@ -324,8 +370,33 @@ async function taskCommand(argv: string[], engine: () => Promise<TaskEngine>, au
   if (cmd === "status") {
     const e = await engine();
     if (arg) process.stdout.write(formatTask(e.get(arg)));
-    else for (const t of e.list()) process.stdout.write(`${t.id}  ${t.status}  ${t.name}\n`);
+    else for (const t of e.list()) process.stdout.write(`${t.id}  ${t.status}${t.mode === "goal" ? " [goal]" : ""}  ${escapeForDisplay(t.name)}\n`);
     return 0;
+  }
+  if (cmd === "goal") {
+    const parsed = parseGoalCliArgs(argv.slice(1), defaultLoopLimits ?? loadLoopLimits());
+    if (!parsed.ok) {
+      process.stderr.write(parsed.error);
+      return 64;
+    }
+    const e = await engine();
+    const id = e.createGoal({ goal: parsed.goal, name: parsed.name, loopLimits: parsed.loopLimits }).id;
+    process.stderr.write(`[vanta] created goal task ${id}\n`);
+    const onSigint = () => {
+      process.stderr.write("[vanta] cancelling…\n");
+      void e.cancel(id);
+    };
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigint);
+    try {
+      const t = await e.start(id);
+      process.stdout.write(formatTask(t));
+      process.stderr.write(explain(t, autonomyLevel));
+      return TASK_EXIT[t.status] ?? 1;
+    } finally {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigint);
+    }
   }
   if ((cmd === "run" || cmd === "resume") && arg) {
     const e = await engine();

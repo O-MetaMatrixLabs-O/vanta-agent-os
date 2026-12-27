@@ -157,6 +157,22 @@ Mutation checks: 10 injected violations (`approve` auto-calling `resume()`, `--h
 
 Mutation checks: 10 injected violations (orchestrator allowing `allow_with_approval` without `onDispatch`, `markDispatched` before `validator.validate`, omitting `approvalId` from `step_dispatched`, skipping `approvalTransition` on `CONSUMED`, re-enabling A4 `recover`/`classifyTool` timeout/cancel deviations, passing mutable `resolvedArgs` instead of `frozenArgs`, dropping `S4-D3` pre-dispatch preservation, `engine.ts` importing `src/security/`) were each caught, then reverted.
 
+### Phase 4 Stage 3 CLI `vanta task goal` & `InMemoryTransport` MCP E2E tests (ADR-018 — Phase 4 complete)
+
+| Item | Test |
+|---|---|
+| Multi-cycle goal completion via real `InMemoryTransport` MCP + `SdkMcpGateway` + `PolicyPermissionEngine` + `ApprovalRequestBuilder` + `parseStrictJson` + §8 `authorization` audit (`model_output:cycle-1-plan`) | `tasks/goal-e2e.test.ts` |
+| End-to-end HITL over MCP: `task goal` (exit 3 `AWAITING_APPROVAL`) → `task approve --hash` → `task resume` (exit 0 `COMPLETED`, atomic `GRANTED → CONSUMED`, no re-planning) | `tasks/goal-e2e.test.ts` |
+| P4-D4 permission denial feedback + `consecutiveErrors` stop & `(tool, argHash)` stall stop over MCP | `tasks/goal-e2e.test.ts` |
+| ADR-014 A4 post-dispatch timeout on idempotent MCP tool → `BLOCKED` (exit 4, `outcomeUnknown: true`), no replay on `resume` | `tasks/goal-e2e.test.ts` |
+| `parseGoalCliArgs` strict `clampLoopLimit` clamping (`--max-cycles`, `--max-tokens`) & rejection of forbidden flags (`--yes`, `--auto-approve`, `--unbounded`) | `tasks/goal-e2e.test.ts` |
+| `formatTask` `\uXXXX` escaping of Unicode bidi overrides (`\u202e`) and control characters in `goal`, `name`, `stopReason`, `finalAnswer` | `tasks/goal-e2e.test.ts` |
+| `P4-7` (`cli.ts` injects `parseStrictJson`, `loopLimits`, `loopModel`, `toolCatalog` into `TaskEngine` and preserves `S3-D6` offline commands) + narrow `A-4` / `S0-2` updates | `architecture.test.ts` |
+
+Mutation checks: 6 injected violations (`--max-cycles` bypassing `clampLoopLimit`, `--max-tokens` bypassing `clampLoopLimit`, `parseGoalCliArgs` allowing `--yes`, `formatTask` printing unescaped `goal`, `cli.ts` omitting `parseStrictJson` from `new TaskEngine(...)`, `cli.ts` connecting MCP unconditionally) were each caught, then reverted.
+
+Totals after Phase 4 Stage 3 (Phase 4 complete): **345 passed, 2 skipped (live Ollama)** across 31 passed test files (1 skipped).
+
 ### Phase 4 Stage 2 Bounded Autonomous Execution Loop Engine tests (ADR-018)
 
 | Item | Test |
