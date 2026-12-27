@@ -24,6 +24,7 @@ import { createLogger } from "./observability/logger.js";
 import type { JsonValue } from "./core/types.js";
 import { buildAuthorizationRequest, toApprovalContext } from "./security/approval-context.js";
 import { buildAuthorizationAudit } from "./security/audit.js";
+import { parseStrictJson } from "./security/canonicalization.js";
 import { newRequestNonce, type BindingHash } from "./security/approval-types.js";
 import { createPolicySnapshot } from "./security/policy-snapshot.js";
 import { createSecuritySetup } from "./security/setup.js";
@@ -132,7 +133,7 @@ async function runTaskCli(argv: string[]): Promise<number> {
   const model = new OllamaProvider({ baseUrl: config.modelEndpoint, model: config.modelName, timeoutMs: config.modelTimeoutMs });
   const build = async () => {
     // Stage 3 S3-D6: skip MCP connection for read/grant/reject/revoke/status/pause.
-    const connectTools = argv[0] === "run" || argv[0] === "resume" || argv[0] === "request-approval";
+    const connectTools = argv[0] === "run" || argv[0] === "resume" || argv[0] === "request-approval" || argv[0] === "goal";
     const security = await createSecuritySetup({
       policy,
       logger,
@@ -254,12 +255,37 @@ async function runTaskCli(argv: string[]): Promise<number> {
       toolMetadata: security.toolMetadata,
       model: runtime,
       limits: config.taskLimits,
+      loopLimits: config.loopLimits,
       logger,
       approvalBuilder,
+      parseStrictJson,
+      loopModel: {
+        generate: (req) =>
+          model.generate({
+            messages: [...req.messages],
+            structured: req.structured,
+            temperature: req.temperature,
+            signal: req.signal,
+          }),
+      },
+      toolCatalog: () =>
+        security.registry
+          .list()
+          .filter(
+            (t) =>
+              !security.policy.denylist.includes(t.name) &&
+              (security.policy.allowlist === null || security.policy.allowlist.includes(t.name)),
+          )
+          .map((t) => ({
+            name: t.name,
+            description: t.description,
+            riskLevel: t.riskLevel,
+            parameters: t.parameters,
+          })),
     });
   };
   try {
-    return await taskMain(argv, build, policy);
+    return await taskMain(argv, build, policy, config.loopLimits);
   } catch (err) {
     process.stderr.write(`[vanta] error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;

@@ -111,7 +111,7 @@ describe("architecture boundaries", () => {
     expect(cli.match(/createSecuritySetup\(/g)?.length).toBe(2); // chat turn + task CLI
     expect(cli.match(/createPolicySnapshot\(config\)/g)?.length).toBe(2);
     expect(cli).not.toMatch(/config\.autonomyLevel/);
-    expect(cli).toMatch(/taskMain\(argv, build, policy\)/);
+    expect(cli).toMatch(/taskMain\(argv, build, policy(?:, config\.loopLimits)?\)/);
     const cliTask = readFileSync(join(SRC, "cli-task.ts"), "utf8");
     expect(cliTask).not.toMatch(/new\s+\w*(PermissionEngine|Orchestrator|ToolRegistry)\s*\(/);
   });
@@ -217,7 +217,7 @@ describe("Stage 1 architecture (scoped approvals data model)", () => {
     const AUDIT = join(SRC, "security", "audit.ts");
     const allowedOutside: Record<string, RegExp> = {
       [join("tasks", "types.ts")]: /^\.\.\/security\/approval-types\.js$/,
-      "cli.ts": /^\.\/security\/(approval-context|approval-types|audit)\.js$/,
+      "cli.ts": /^\.\/security\/(approval-context|approval-types|audit|canonicalization)\.js$/,
       "cli-task.ts": /^\.\/security\/canonicalization\.js$/,
     };
     for (const f of files(SRC).filter((f) => !f.startsWith(join(SRC, "security")))) {
@@ -489,6 +489,16 @@ describe("Phase 4 Stage 1 architecture (ADR-018 bounded loop foundation)", () =>
 
   it("P4-6 tasks/engine.ts still keeps zero security/ imports after Phase 4 Stage 2 wiring", () => {
     expect(imports(join(SRC, "tasks", "engine.ts")).filter((i) => /security\//.test(i))).toEqual([]);
+  });
+
+  it("P4-7 cli.ts injects parseStrictJson into TaskEngine and preserves S3-D6 offline commands", () => {
+    const cli = strip(readFileSync(join(SRC, "cli.ts"), "utf8"));
+    const engineCall = cli.match(/new TaskEngine\s*\(\{[\s\S]*?\n    \}\);/)?.[0] ?? "";
+    expect(engineCall).toMatch(/\bparseStrictJson\b/);
+    expect(engineCall).toMatch(/\bloopLimits\b/);
+    expect(engineCall).toMatch(/\bloopModel\b/);
+    expect(engineCall).toMatch(/\btoolCatalog\b/);
+    expect(cli).toMatch(/connectTools\s*=\s*argv\[0\]\s*===\s*"run"\s*\|\|\s*argv\[0\]\s*===\s*"resume"\s*\|\|\s*argv\[0\]\s*===\s*"request-approval"\s*\|\|\s*argv\[0\]\s*===\s*"goal"/);
   });
 
   it("P4-4 tasks/loop-types.ts never falls back to loose JSON.parse (uses injected StrictJsonParser port)", () => {

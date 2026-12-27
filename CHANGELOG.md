@@ -8,6 +8,16 @@ once releases begin.
 
 ## [Unreleased]
 
+### Phase 4 Stage 3 — `vanta task goal` CLI & `InMemoryTransport` MCP E2E (ADR-018 complete, P4-D1…P4-D8)
+
+- **Changed (`src/cli.ts`, `src/cli-task.ts`):**
+  - Added `vanta task goal "<goal>" [--max-cycles <n>] [--max-tokens <n>] [--name <text>]` with `parseGoalCliArgs` strictly clamping budget flags via `clampLoopLimit` (P4-D5) and rejecting unknown/forbidden flags (`--yes`, `--auto-approve`, `--unbounded`) with exit code `64`.
+  - Injected `parseStrictJson` (P4-D7), `loopLimits`, `loopModel` (structured JSON adapter over `OllamaProvider` with `tools: undefined`, `temperature: 0`), and `toolCatalog` into `TaskEngine` from `src/cli.ts` (keeping zero `src/security/` imports in `src/tasks/`).
+  - Preserved `S3-D6`: MCP tool connections run only for `run`, `resume`, `request-approval`, and `goal` (read-only/offline commands `status`, `approvals`, `approve`, `reject`, `revoke`, `pause` still skip MCP startup).
+  - Updated `formatTask` and `task status` list output for goal-mode tasks (`[goal]`, `goal`, `loop` usage counters, `stopReason`, `answer`) with `\uXXXX` bidi/control escaping via `escapeForDisplay`.
+- **Added (tests):** `tests/tasks/goal-e2e.test.ts` (6 end-to-end tests over real `InMemoryTransport` MCP + `SdkMcpGateway` + `PolicyPermissionEngine` + `ApprovalRequestBuilder` + `parseStrictJson` + `TaskEngine`: multi-cycle completion, HITL approve+resume without re-planning, denial & stall stops, ADR-014 A4 timeout → `BLOCKED`, CLI flag clamping & forbidden flag rejection, bidi/control display escaping); `tests/architecture.test.ts` (`P4-7`, narrow `A-4` & `S0-2` updates).
+- **Not changed:** `src/security/**`, `src/tools/**`, `src/core/**`, `docs/adr/**`, dependencies; no unapproved ideas (`P4-I-01`..`P4-I-04`) or MCP M1 work.
+
 ### Phase 4 Stage 2 — Bounded Autonomous Execution Loop Engine (ADR-018, P4-D1…P4-D8)
 
 - **Added (`src/tasks/loop-engine.ts`):** Goal-driven bounded execution loop (`runGoalLoop`) running on top of the single-log Task Engine (`events.jsonl`, `O_EXCL` lock, `ApprovalRequestBuilder`, `TaskToolInvoker`):
