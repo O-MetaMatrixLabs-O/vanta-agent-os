@@ -8,6 +8,17 @@ once releases begin.
 
 ## [Unreleased]
 
+### Phase 4 Stage 2 — Bounded Autonomous Execution Loop Engine (ADR-018, P4-D1…P4-D8)
+
+- **Added (`src/tasks/loop-engine.ts`):** Goal-driven bounded execution loop (`runGoalLoop`) running on top of the single-log Task Engine (`events.jsonl`, `O_EXCL` lock, `ApprovalRequestBuilder`, `TaskToolInvoker`):
+  - Single combined `PLAN + EVALUATE` structured JSON call per cycle (`structured: true`, `tools: undefined`, `temperature: 0`, parsed via injected `StrictJsonParser` port per P4-D7 — zero `src/security/` imports).
+  - Max 1 sequential tool call per cycle; deterministic in-band `OBSERVING` via `step_finished` with bounded `maxObservationChars` sliding window.
+  - Synthesizes `rawArgs = { [k]: { $fromStep: plannedBy } }` (P4-D6) so Stage 1 `provenanceFor()` auto-tags `model_output:<planId>` and transitive `simulated:<planId>` taint with zero Stage 1 changes.
+  - Full HITL `AWAITING_APPROVAL` pause/resume without re-planning, atomic `GRANTED → CONSUMED` on `step_dispatched`, ADR-017 §8 `authorization` audit, P4-D4 denial feedback with `consecutiveErrors` cap, `(tool, argHash)` stall/oscillation detection, all clamped `LoopLimits`, and unconditional ADR-014 A4 `BLOCKED` (`outcomeUnknown: true`) on post-dispatch unknown outcomes.
+- **Changed (`src/tasks/engine.ts`):** Added `createGoal()`, optional `loopModel`/`parseStrictJson`/`loopLimits`/`toolCatalog` ports, unified tool-spec/args/provenance resolution for static and goal planned steps, `PLANNING`/`EVALUATING` crash recovery, and `runTask()` delegation to `runGoalLoop` while keeping static Phase 2 tasks 100% unchanged and zero `src/security/` imports.
+- **Added (tests):** `tests/tasks/loop-engine.test.ts` (multi-cycle completion, `give_up`, autonomy 0 HITL approve+resume without re-planning, P4-D4 denial recovery & cap, stall detection, all 6 hard budgets + observation truncation, forged/duplicate-key planner rejection, ADR-014 A4 `BLOCKED` without replay, transitive dry-run taint); `tests/architecture.test.ts` (`P4-5`, `P4-6`).
+- **Not changed:** no CLI `vanta task goal` yet (P4-Stage 3), `src/security/**`, `src/tools/**`, `src/core/**`, `src/cli*.ts`, `docs/adr/**`, dependencies.
+
 ### Phase 4 Stage 1 — Bounded Autonomous Execution foundation (ADR-018, P4-D1…P4-D8)
 
 - **Added (`src/tasks/loop-types.ts`):** Pure, zero-`security/`-import planner schema & strict closed-key parser (`parsePlannerAction` with injected `StrictJsonParser` port per P4-D7, rejecting duplicate keys, unknown keys, and forged approval/budget fields), `LoopLimits`, `LoopUsage`, `LoopStopReason`, `(tool, argHash)` stall fingerprinting (`actionFingerprint`, `isRepeatedAction`), conservative token fallback (`estimateTokensFromChars`), and pure `checkLoopBudgets`.

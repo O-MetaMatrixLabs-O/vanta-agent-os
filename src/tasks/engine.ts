@@ -21,6 +21,14 @@ import type { ToolInvocationResult, ToolOrchestrator } from "../tools/orchestrat
 import type { ApprovalContext, PermissionDecision } from "../tools/permissions.js";
 import type { ToolDefinition } from "../tools/registry.js";
 import { SleepAbortedError, systemClock, type Clock } from "./clock.js";
+import {
+  plannedStepToToolSpec,
+  runGoalLoop,
+  type LoopHost,
+  type LoopModelCaller,
+  type LoopToolCatalogEntry,
+} from "./loop-engine.js";
+import type { LoopLimits, StrictJsonParser } from "./loop-types.js";
 import type { FileTaskStore } from "./store.js";
 import {
   isStepOutputRef,
@@ -121,6 +129,14 @@ export interface TaskEngineOptions {
   backoffCapMs?: number;
   /** Optional port for Stage 3 approval lifecycle requests (injected by cli.ts). */
   approvalBuilder?: ApprovalRequestBuilder;
+  /** Phase 4 (ADR-018): narrow structured model caller for mode="goal" tasks. */
+  loopModel?: LoopModelCaller;
+  /** Phase 4 (P4-D7): injected strict JSON parser (Stage 1 parseStrictJson). */
+  parseStrictJson?: StrictJsonParser;
+  /** Phase 4 (P4-D5): clamped default loop limits for mode="goal" tasks. */
+  loopLimits?: LoopLimits;
+  /** Phase 4: read-only tool catalog provider for planner system prompt (advisory only). */
+  toolCatalog?: () => readonly LoopToolCatalogEntry[];
 }
 
 export type PauseResult =
@@ -191,6 +207,49 @@ export class TaskEngine {
     return this.o.store.load(id);
   }
 
+  /** Phase 4 (ADR-018): validate and persist a new goal-driven task (CREATED, mode="goal"). */
+  createGoal(input: { goal: string; name?: string; loopLimits?: LoopLimits }): TaskRecord {
+    const goal = typeof input.goal === "string" ? input.goal.trim() : "";
+    if (goal.length === 0 || goal.length > 8000) {
+      throw new TaskEngineError("goal must be a 1–8000 char non-empty string");
+    }
+    const name = (input.name?.trim() || goal.slice(0, 80)).slice(0, 200);
+    const loopLimits: LoopLimits = input.loopLimits ?? this.o.loopLimits ?? {
+      maxCycles: 5,
+      maxModelCalls: 6,
+      maxToolCalls: this.o.limits.maxToolCalls,
+      maxDurationMs: this.o.limits.maxDurationMs,
+      maxTokens: 32_000,
+      maxConsecutiveErrors: 2,
+      maxObservationChars: 12_000,
+    };
+    const now = this.clock.now();
+    const id = this.o.store.newId(now);
+    const task: TaskRecord = {
+      id,
+      name,
+      mode: "goal",
+      goal,
+      definition: { name, steps: [] },
+      status: TaskStatus.CREATED,
+      createdAt: now,
+      updatedAt: now,
+      limits: { ...this.o.limits },
+      loopLimits: { ...loopLimits },
+      loopUsage: { cycles: 0, modelCalls: 0, tokensUsed: 0, consecutiveErrors: 0 },
+      usage: { attemptsTotal: 0, toolCalls: 0, activeMs: 0 },
+      steps: [],
+    };
+    this.o.store.init(id);
+    const release = this.o.store.lock(id);
+    try {
+      this.emit(undefined, { type: "created", at: now, task });
+    } finally {
+      release();
+    }
+    return this.o.store.load(id);
+  }
+
   get(id: string): TaskRecord {
     return this.o.store.load(id);
   }
@@ -217,14 +276,15 @@ export class TaskEngine {
   async resume(id: string): Promise<TaskRecord> {
     return this.withLock(id, async (t0) => {
       let t = t0;
-      if (t.status === TaskStatus.EXECUTING) t = this.recover(t);
+      if (t.status === TaskStatus.EXECUTING || t.status === TaskStatus.PLANNING || t.status === TaskStatus.EVALUATING) {
+        t = this.recover(t);
+      }
       if (t.status === TaskStatus.PAUSED) {
         return this.runTask(t);
       }
       if (t.status === TaskStatus.AWAITING_APPROVAL) {
-        const idx = t.steps.findIndex((s) => s.status === "AWAITING_APPROVAL");
-        const spec = t.definition.steps[idx];
-        const stepRec = t.steps[idx];
+        const stepRec = t.steps.find((s) => s.status === "AWAITING_APPROVAL");
+        const spec = stepRec ? resolveToolSpec(t, stepRec.id) : undefined;
         if (!spec || spec.kind !== "tool" || !stepRec) throw new TaskEngineError("no pending tool step");
         const attempt = stepRec.attempts + 1;
         const prep = this.prepareStepApproval(t, spec, attempt);
@@ -265,7 +325,8 @@ export class TaskEngine {
     }
     const t = this.o.store.load(id);
     if (t.status === TaskStatus.PAUSED) return { kind: "noop", status: t.status };
-    if (t.status !== TaskStatus.EXECUTING) {
+    const isActive = t.status === TaskStatus.EXECUTING || t.status === TaskStatus.PLANNING || t.status === TaskStatus.EVALUATING;
+    if (!isActive) {
       throw new TaskEngineError(`cannot pause a task in ${t.status}${t.status === TaskStatus.AWAITING_APPROVAL ? " (nothing is executing; it is already stopped)" : ""}`);
     }
     const lock = this.o.store.inspectLock(id);
@@ -273,7 +334,7 @@ export class TaskEngine {
       this.o.store.requestPause(id, this.clock.now());
       return { kind: "requested", status: t.status };
     }
-    const after = await this.withLock(id, async (cur) => (cur.status === TaskStatus.EXECUTING ? this.recover(cur) : cur));
+    const after = await this.withLock(id, async (cur) => (cur.status === TaskStatus.EXECUTING || cur.status === TaskStatus.PLANNING || cur.status === TaskStatus.EVALUATING ? this.recover(cur) : cur));
     return { kind: "applied", status: after.status, task: after };
   }
 
@@ -291,7 +352,7 @@ export class TaskEngine {
     }
     return this.withLock(id, async (t) => {
       if (t.status === TaskStatus.BLOCKED) throw new TaskEngineError("BLOCKED tasks cannot be cancelled in Phase 2 (IDEA-009)");
-      if (t.status === TaskStatus.EXECUTING) t = this.recover(t);
+      if (t.status === TaskStatus.EXECUTING || t.status === TaskStatus.PLANNING || t.status === TaskStatus.EVALUATING) t = this.recover(t);
       if (t.status === TaskStatus.BLOCKED) return t;
       if (t.status === TaskStatus.CREATED || t.status === TaskStatus.PAUSED || t.status === TaskStatus.AWAITING_APPROVAL) {
         t = this.revokeLiveApprovals(t, "task_cancelled");
@@ -322,7 +383,7 @@ export class TaskEngine {
       if (t.status !== TaskStatus.AWAITING_APPROVAL) {
         throw new TaskEngineError(`cannot request approval for task in ${t.status} (must be AWAITING_APPROVAL)`);
       }
-      const spec = t.definition.steps.find((s) => s.id === stepId);
+      const spec = resolveToolSpec(t, stepId);
       const stepRec = t.steps.find((s) => s.id === stepId);
       if (!spec || spec.kind !== "tool" || !stepRec || stepRec.status !== "AWAITING_APPROVAL") {
         throw new TaskEngineError(`step "${stepId}" is not an AWAITING_APPROVAL tool step`);
@@ -337,7 +398,7 @@ export class TaskEngine {
         throw new TaskEngineError("approval request builder is not configured");
       }
       const attempt = stepRec.attempts + 1;
-      const resolvedArgs = resolveArgs(spec, t);
+      const resolvedArgs = resolveToolArgs(spec, t);
       const built = this.o.approvalBuilder.build({
         taskId: t.id,
         stepId: spec.id,
@@ -345,7 +406,7 @@ export class TaskEngine {
         toolName: spec.tool,
         resolvedArgs,
         rawArgs: spec.args,
-        stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+        stepKinds: (sid) => t.steps.find((x) => x.id === sid)?.kind ?? t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
         simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
         now,
         ttlMs: opts.ttlMs,
@@ -501,7 +562,7 @@ export class TaskEngine {
     }
     let resolvedArgs: Record<string, JsonValue>;
     try {
-      resolvedArgs = resolveArgs(spec, t);
+      resolvedArgs = resolveToolArgs(spec, t);
     } catch {
       return { t, granted };
     }
@@ -512,7 +573,7 @@ export class TaskEngine {
       toolName: spec.tool,
       resolvedArgs,
       rawArgs: spec.args,
-      stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+      stepKinds: (sid) => t.steps.find((x) => x.id === sid)?.kind ?? t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
       simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
       now,
       candidate: granted,
@@ -553,7 +614,7 @@ export class TaskEngine {
       toolName: spec.tool,
       resolvedArgs,
       rawArgs: spec.args,
-      stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+      stepKinds: (sid) => t.steps.find((x) => x.id === sid)?.kind ?? t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
       simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
       decision,
       approvalId: approvalId ?? null,
@@ -650,6 +711,9 @@ export class TaskEngine {
     this.runs.set(t.id, run);
     this.o.store.clearPauseRequest(t.id); // a request from before this run is moot
     try {
+      if (t.mode === "goal") {
+        return await runGoalLoop(this.makeLoopHost(), t, run);
+      }
       t = this.status(t, TaskStatus.EXECUTING);
       for (let i = 0; i < t.definition.steps.length; i++) {
         const spec = t.definition.steps[i] as StepSpec;
@@ -730,7 +794,7 @@ export class TaskEngine {
                 toolName: spec.tool,
                 resolvedArgs,
                 rawArgs: spec.args,
-                stepKinds: (sid) => t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
+                stepKinds: (sid) => t.steps.find((x) => x.id === sid)?.kind ?? t.definition.steps.find((x) => x.id === sid)?.kind ?? "tool",
                 simulated: (sid) => isStepTaintedBySimulation(t.steps.find((x) => x.id === sid)),
                 now,
               });
@@ -899,6 +963,127 @@ export class TaskEngine {
     }
   }
 
+  private makeLoopHost(): LoopHost {
+    if (!this.o.loopModel) {
+      throw new TaskEngineError("loopModel is not configured for mode=goal tasks");
+    }
+    if (!this.o.parseStrictJson) {
+      throw new TaskEngineError("parseStrictJson is not configured for mode=goal tasks");
+    }
+    const modelCaller = this.o.loopModel;
+    const parseJson = this.o.parseStrictJson;
+    return {
+      clock: this.clock,
+      logger: this.logger,
+      modelCaller,
+      parseJson,
+      toolCatalog: this.o.toolCatalog ? this.o.toolCatalog() : [],
+      emit: (t, e) => this.emit(t, e),
+      status: (t, to, reason) => this.status(t, to, reason),
+      pauseAtBoundary: (t, run) => this.pauseAtBoundary(t, run),
+      authorizeTool: async (t0, stepId, attempt) => {
+        const spec = resolveToolSpec(t0, stepId);
+        if (!spec) throw new TaskEngineError(`planned tool step "${stepId}" not found`);
+        const prep = this.prepareStepApproval(t0, spec, attempt);
+        let t = prep.t;
+        const resolvedArgs = prep.resolvedArgs ?? resolveToolArgs(spec, t);
+        const decision = await this.o.tools.authorize({
+          toolName: spec.tool,
+          requestedBy: "system",
+          sessionId: t.id,
+          ...(prep.execCtx?.approval ? { approval: prep.execCtx.approval } : {}),
+        });
+        t = this.invalidateIfBindingMismatch(t, prep.granted, prep.execCtx);
+        const audit = this.buildStepAudit(
+          t,
+          spec,
+          attempt,
+          prep.execCtx?.frozenArgs ?? resolvedArgs,
+          decision,
+          decision.kind === "allow_with_approval" ? decision.approvalId : null,
+          decision.kind === "allow_with_approval" ? (prep.granted?.bindingHash ?? null) : null,
+        );
+        return {
+          t,
+          decision,
+          granted: prep.granted,
+          resolvedArgs,
+          frozenArgs: prep.execCtx?.frozenArgs ?? null,
+          approvalContext: prep.execCtx?.approval,
+          audit,
+        };
+      },
+      requestInitialApproval: (t0, stepId, attempt) => {
+        if (!this.o.approvalBuilder || hasAnyApprovalForStep(t0, stepId)) return t0;
+        const spec = resolveToolSpec(t0, stepId);
+        if (!spec) return t0;
+        const now = this.clock.now();
+        const resolvedArgs = resolveToolArgs(spec, t0);
+        const built = this.o.approvalBuilder.build({
+          taskId: t0.id,
+          stepId: spec.id,
+          attempt,
+          toolName: spec.tool,
+          resolvedArgs,
+          rawArgs: spec.args,
+          stepKinds: (sid) => t0.steps.find((x) => x.id === sid)?.kind ?? "tool",
+          simulated: (sid) => isStepTaintedBySimulation(t0.steps.find((x) => x.id === sid)),
+          now,
+        });
+        if (!built.ok) return t0;
+        return this.emit(t0, {
+          type: "approval_requested",
+          at: now,
+          approvalId: built.approvalId,
+          stepId: spec.id,
+          attempt,
+          envelope: built.envelope,
+          bindingHash: built.bindingHash,
+          expiresAt: built.expiresAt,
+          ...(built.schemaCheck ? { schemaCheck: built.schemaCheck } : {}),
+        });
+      },
+      invokeTool: async (t, stepId, attempt, args, signal, approvalContext, onDispatch) => {
+        const spec = resolveToolSpec(t, stepId);
+        if (!spec) throw new TaskEngineError(`planned tool step "${stepId}" not found`);
+        return this.o.tools.invoke({
+          toolName: spec.tool,
+          args,
+          callId: `${t.id}:${stepId}:${attempt}`,
+          sessionId: t.id,
+          requestedBy: "model",
+          signal,
+          ...(approvalContext ? { approval: approvalContext } : {}),
+          onDispatch,
+        });
+      },
+      isStepIdempotent: (toolName) => this.o.toolMetadata.get(toolName)?.idempotent === true,
+      buildStepAudit: (t, stepId, attempt, resolvedArgs, decision, approvalId, bindingHash) => {
+        const spec = resolveToolSpec(t, stepId);
+        if (!spec) return undefined;
+        return this.buildStepAudit(t, spec, attempt, resolvedArgs, decision, approvalId, bindingHash);
+      },
+      isStepTainted: (step) => isStepTaintedBySimulation(step),
+      classifyToolResult: (r) => {
+        const o = classifyTool(r);
+        switch (o.kind) {
+          case "success":
+            return { kind: "success", output: o.output, resultStatus: o.resultStatus, toolCall: o.toolCall };
+          case "awaiting":
+            return { kind: "awaiting", error: o.reason, resultStatus: "approval_required" };
+          case "unknown":
+            return { kind: "unknown", error: o.error, resultStatus: o.resultStatus, dispatched: true };
+          case "cancelled":
+            return { kind: "cancelled", error: o.error, resultStatus: o.resultStatus, countsAttempt: o.executed, toolCall: o.toolCall };
+          case "retry":
+            return { kind: "fail", error: o.error, resultStatus: o.resultStatus, countsAttempt: false, toolCall: o.toolCall, dispatched: false };
+          case "fail":
+            return { kind: "fail", error: o.error, resultStatus: o.resultStatus, countsAttempt: o.countsAttempt, toolCall: o.toolCall };
+        }
+      },
+    };
+  }
+
   private async runModel(spec: ModelStepSpec, t: TaskRecord, signal: AbortSignal, attempt: number): Promise<Outcome> {
     if (!this.o.model) return { kind: "fail", error: "no model configured", countsAttempt: true, toolCall: false };
     const prior = t.steps
@@ -940,6 +1125,26 @@ function usesSimulatedInput(spec: StepSpec, t: TaskRecord): boolean {
     return t.steps.some((s) => s.status === "SUCCEEDED" && isStepTaintedBySimulation(s));
   }
   return Object.values(spec.args).some((v) => isStepOutputRef(v) && isStepTaintedBySimulation(t.steps.find((s) => s.id === v.$fromStep)));
+}
+
+/** Look up a ToolStepSpec for either a static Phase 2 step or a dynamically planned Phase 4 goal step. */
+function resolveToolSpec(t: TaskRecord, stepId: string): ToolStepSpec | undefined {
+  if (t.mode === "goal") {
+    const planned = t.plannedSteps?.[stepId];
+    return planned ? plannedStepToToolSpec(stepId, planned) : undefined;
+  }
+  const s = t.definition.steps.find((x) => x.id === stepId);
+  return s && s.kind === "tool" ? s : undefined;
+}
+
+/** Resolve final tool arguments for static ($fromStep) or dynamically planned goal steps. */
+function resolveToolArgs(spec: ToolStepSpec, t: TaskRecord): Record<string, JsonValue> {
+  if (t.mode === "goal") {
+    const planned = t.plannedSteps?.[spec.id];
+    if (!planned) throw new TaskEngineError(`planned step "${spec.id}" not found`);
+    return structuredClone(planned.args);
+  }
+  return resolveArgs(spec, t);
 }
 
 /** Substitute whole-value `{"$fromStep": id}` references (validated at creation). */

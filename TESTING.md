@@ -157,6 +157,20 @@ Mutation checks: 10 injected violations (`approve` auto-calling `resume()`, `--h
 
 Mutation checks: 10 injected violations (orchestrator allowing `allow_with_approval` without `onDispatch`, `markDispatched` before `validator.validate`, omitting `approvalId` from `step_dispatched`, skipping `approvalTransition` on `CONSUMED`, re-enabling A4 `recover`/`classifyTool` timeout/cancel deviations, passing mutable `resolvedArgs` instead of `frozenArgs`, dropping `S4-D3` pre-dispatch preservation, `engine.ts` importing `src/security/`) were each caught, then reverted.
 
+### Phase 4 Stage 2 Bounded Autonomous Execution Loop Engine tests (ADR-018)
+
+| Item | Test |
+|---|---|
+| Multi-cycle goal completion (`tool_call` → observe → `tool_call` → `finish`) with §8 `authorization` audit & `model_output:<planId>` provenance; graceful `give_up` | `tasks/loop-engine.test.ts` |
+| Autonomy 0 HITL: `AWAITING_APPROVAL`, `model_output` envelope provenance, resume-before-approve refused, `approve` + `resume` without re-planning, atomic `GRANTED → CONSUMED` in `step_dispatched`, no duplicate execution | `tasks/loop-engine.test.ts` |
+| P4-D4 denial recovery & consecutive-denial stop; `(tool, argHash)` stall/oscillation detection; malformed/forged/duplicate-key planner JSON rejected via `parseStrictJson` | `tasks/loop-engine.test.ts` |
+| All hard budgets (`maxCycles`, `maxModelCalls`, `maxToolCalls`, `maxTokens`, `maxDurationMs`, `maxObservationChars` truncation); ADR-014 A4 post-dispatch unknown on idempotent tool → `BLOCKED` (no replay); transitive dry-run taint (`simulated:<planId>`) | `tasks/loop-engine.test.ts` |
+| `P4-5`, `P4-6`: `loop-engine.ts` and `engine.ts` keep zero `src/security/` imports, no decisions/unbounded loops/loose `JSON.parse` | `architecture.test.ts` |
+
+Mutation checks: 9 injected violations (skipping `checkLoopBudgets`, skipping `isRepeatedAction`, skipping `$fromStep` provenance synthesis, not incrementing `consecutiveErrors` on denial, omitting `approvalId` on `step_dispatched`, continuing instead of `BLOCKED` on A4 unknown outcome, skipping `pendingTool` resume check, `loop-engine.ts` importing `src/security/`, `while (true)` unbounded loop) were each caught, then reverted.
+
+Totals after Phase 4 Stage 2: **338 passed, 2 skipped (live Ollama)** across 30 passed test files (1 skipped).
+
 ### Phase 4 Stage 1 Bounded Autonomous Execution foundation tests (ADR-018)
 
 | Item | Test |
