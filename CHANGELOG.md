@@ -8,6 +8,15 @@ once releases begin.
 
 ## [Unreleased]
 
+### Phase 4 Stage 1 — Bounded Autonomous Execution foundation (ADR-018, P4-D1…P4-D8)
+
+- **Added (`src/tasks/loop-types.ts`):** Pure, zero-`security/`-import planner schema & strict closed-key parser (`parsePlannerAction` with injected `StrictJsonParser` port per P4-D7, rejecting duplicate keys, unknown keys, and forged approval/budget fields), `LoopLimits`, `LoopUsage`, `LoopStopReason`, `(tool, argHash)` stall fingerprinting (`actionFingerprint`, `isRepeatedAction`), conservative token fallback (`estimateTokensFromChars`), and pure `checkLoopBudgets`.
+- **Changed:**
+  - `src/config/schema.ts`: added `LoopLimits`, `LOOP_LIMIT_SPECS`, `clampLoopLimit`, `loadLoopLimits`, and `VantaConfig.loopLimits` per P4-D5 (`maxCycles` 5/[1,20], `maxModelCalls` 6/[1,25], `maxTokens` 32k/[1k,200k], `maxConsecutiveErrors` 2/[1,5], `maxObservationChars` 12k/[2k,32k], plus `maxToolCalls` & `maxDurationMs`).
+  - `src/tasks/types.ts`: activated reserved `PLANNING` and `EVALUATING` statuses for goal tasks (`GOAL_TRANSITIONS`, `canTransitionForMode`), added optional `mode?: "steps" | "goal"` and additive goal/cycle/plan/usage/finish `TaskEvent` variants with strict monotonic counter validation in `reduce()` and 100% backward-compatible replay of pre-Phase-4 logs.
+- **Added (tests):** `tests/tasks/loop-types.test.ts` (planner strict parsing, budget clamps, stall detection, goal state machine, monotonic reducer, legacy replay); `tests/architecture.test.ts` (`P4-1…P4-4`).
+- **Not changed:** no loop runtime execution yet (P4-Stage 2), no CLI `vanta task goal` yet (P4-Stage 3), `src/security/**`, `src/tools/**`, `src/core/**`, `src/cli*.ts`, `src/tasks/engine.ts`, ADRs, dependencies.
+
 ### Stage 5 — Provenance hardening & ADR-017 §8 authorization audit (ADR-017 complete, S5-D1…S5-D5)
 
 - **Fixed (transitive simulated taint, S5-D1):** Added `isStepTaintedBySimulation` (`simulated || usedSimulatedInput`) in `src/tasks/engine.ts`, updated `usesSimulatedInput` for both `$fromStep` tool chains and model steps consuming prior simulated outputs, and wired it at all three provenance call sites. Prevents 2-hop+ dry-run taint bypasses across tool and model steps with zero changes to Stage 1 `approval-types.ts` or frozen vectors.

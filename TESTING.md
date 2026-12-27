@@ -157,6 +157,19 @@ Mutation checks: 10 injected violations (`approve` auto-calling `resume()`, `--h
 
 Mutation checks: 10 injected violations (orchestrator allowing `allow_with_approval` without `onDispatch`, `markDispatched` before `validator.validate`, omitting `approvalId` from `step_dispatched`, skipping `approvalTransition` on `CONSUMED`, re-enabling A4 `recover`/`classifyTool` timeout/cancel deviations, passing mutable `resolvedArgs` instead of `frozenArgs`, dropping `S4-D3` pre-dispatch preservation, `engine.ts` importing `src/security/`) were each caught, then reverted.
 
+### Phase 4 Stage 1 Bounded Autonomous Execution foundation tests (ADR-018)
+
+| Item | Test |
+|---|---|
+| Strict closed-key `parsePlannerAction` (`tool_call`, `finish`, `give_up`, deep-freeze, duplicate-key rejection via injected `parseStrictJson`, forged approval/budget field rejection, bounds checks) | `tasks/loop-types.test.ts` |
+| `LoopLimits` defaults & min/max clamping (`VANTA_LOOP_MAX_*`), `checkLoopBudgets`, `(tool, argHash)` stall detection, conservative token fallback | `tasks/loop-types.test.ts` |
+| `GOAL_TRANSITIONS` exhaustive allowed/forbidden pairs (terminal `BLOCKED`, `PLANNING`/`EVALUATING` active only for `mode="goal"`), monotonic `loop_cycle_started`/`loop_usage` reducer, 100% backward-compatible pre-Phase-4 replay | `tasks/loop-types.test.ts` |
+| `P4-1…P4-4`: zero `security/`/`mcp/`/`providers/`/`permissions` imports in `loop-types.ts`, no decisions/execution/unbounded loops, Phase 1 `runtime.ts` isolation, no loose `JSON.parse` | `architecture.test.ts` |
+
+Mutation checks: 8 injected violations (`parsePlannerAction` accepting unknown/forged keys, unfrozen `tool_call`, falling back to `JSON.parse`, `clampLoopLimit` dropping max clamp, dropping min clamp, `loop_usage` allowing negative `modelCallsDelta`, `GOAL_TRANSITIONS` allowing `BLOCKED -> PLANNING`, `loop-types.ts` importing `src/security/`) were each caught, then reverted.
+
+Totals after Phase 4 Stage 1: **327 passed, 2 skipped (live Ollama)** across 29 passed test files (1 skipped).
+
 ### Stage 5 Provenance hardening & ADR-017 §8 authorization audit tests (ADR-017 complete — 86/86)
 
 | Item | Test |

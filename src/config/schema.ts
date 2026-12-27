@@ -55,6 +55,55 @@ export function loadTaskLimits(env: NodeJS.ProcessEnv = process.env): TaskLimits
   return out;
 }
 
+/** Phase 4 Bounded Autonomous Execution limits (ADR-018 P4-D5). Values outside bounds are clamped. */
+export interface LoopLimits {
+  maxCycles: number;
+  maxModelCalls: number;
+  maxToolCalls: number;
+  maxDurationMs: number;
+  maxTokens: number;
+  maxConsecutiveErrors: number;
+  maxObservationChars: number;
+}
+
+export const LOOP_LIMIT_SPECS: Record<
+  "maxCycles" | "maxModelCalls" | "maxTokens" | "maxConsecutiveErrors" | "maxObservationChars",
+  { env: string; def: number; min: number; max: number }
+> = {
+  maxCycles: { env: "VANTA_LOOP_MAX_CYCLES", def: 5, min: 1, max: 20 },
+  maxModelCalls: { env: "VANTA_LOOP_MAX_MODEL_CALLS", def: 6, min: 1, max: 25 },
+  maxTokens: { env: "VANTA_LOOP_MAX_TOKENS", def: 32_000, min: 1_000, max: 200_000 },
+  maxConsecutiveErrors: { env: "VANTA_LOOP_MAX_CONSECUTIVE_ERRORS", def: 2, min: 1, max: 5 },
+  maxObservationChars: { env: "VANTA_LOOP_MAX_OBSERVATION_CHARS", def: 12_000, min: 2_000, max: 32_000 },
+};
+
+export function clampLoopLimit(
+  key: keyof typeof LOOP_LIMIT_SPECS,
+  value: number | undefined,
+): number {
+  const spec = LOOP_LIMIT_SPECS[key];
+  if (value === undefined || !Number.isInteger(value)) return spec.def;
+  return Math.min(Math.max(value, spec.min), spec.max);
+}
+
+export function loadLoopLimits(env: NodeJS.ProcessEnv = process.env, taskLimits: TaskLimits = loadTaskLimits(env)): LoopLimits {
+  const read = (key: keyof typeof LOOP_LIMIT_SPECS): number => {
+    const spec = LOOP_LIMIT_SPECS[key];
+    const raw = env[spec.env];
+    const n = raw === undefined || raw.trim() === "" ? undefined : Number(raw);
+    return clampLoopLimit(key, n);
+  };
+  return {
+    maxCycles: read("maxCycles"),
+    maxModelCalls: read("maxModelCalls"),
+    maxToolCalls: taskLimits.maxToolCalls,
+    maxDurationMs: taskLimits.maxDurationMs,
+    maxTokens: read("maxTokens"),
+    maxConsecutiveErrors: read("maxConsecutiveErrors"),
+    maxObservationChars: read("maxObservationChars"),
+  };
+}
+
 export interface VantaConfig {
   modelEndpoint: string;
   modelName: string;
@@ -73,6 +122,8 @@ export interface VantaConfig {
   maxToolCallsPerTurn: number;
   /** Task Engine limits (Phase 2). */
   taskLimits: TaskLimits;
+  /** Bounded Autonomous Execution limits (Phase 4, ADR-018 P4-D5). */
+  loopLimits: LoopLimits;
   /** Default scoped-approval TTL in ms, clamped to [60s, 24h] (ADR-017 Stage 3). */
   approvalTtlMs: number;
   /** Max risk eligible for scoped approval, clamped to [0, 3] (ADR-017 Stage 3). */
@@ -125,6 +176,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): VantaCo
     ? Math.min(Math.max(maxCallsRaw, 0), MAX_TOOL_CALLS_HARD_CAP)
     : MAX_TOOL_CALLS_HARD_CAP;
 
+  const taskLimits = loadTaskLimits(env);
   return {
     modelEndpoint: env.VANTA_MODEL_ENDPOINT ?? "http://127.0.0.1:11434",
     modelName: env.VANTA_MODEL_NAME ?? "llama3.2",
@@ -138,7 +190,8 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): VantaCo
     toolDenylist: parseList(env.VANTA_TOOL_DENYLIST) ?? [],
     toolTimeoutMs: parsePositiveInt(env.VANTA_TOOL_TIMEOUT_MS, 10_000),
     maxToolCallsPerTurn,
-    taskLimits: loadTaskLimits(env),
+    taskLimits,
+    loopLimits: loadLoopLimits(env, taskLimits),
     approvalTtlMs: clampApprovalTtlMs(parseOptionalInt(env.VANTA_APPROVAL_TTL_MS)),
     approvalMaxRisk: clampApprovalMaxRiskConfig(parseOptionalInt(env.VANTA_APPROVAL_MAX_RISK)),
   };
