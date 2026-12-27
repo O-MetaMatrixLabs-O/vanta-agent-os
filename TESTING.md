@@ -327,3 +327,17 @@ Test-only MCP fixtures (`tests/fixtures/faulty-server.ts`) supply deliberately f
 | Deep-frozen result; architecture guards `M1-1`…`M1-4` | `mcp/config.test.ts`, `architecture.test.ts` |
 
 Totals after MCP Stage M1: **370 passed, 2 skipped (live Ollama)** across 32 passed test files (1 skipped).
+
+### MCP Stage M2 CLI wiring tests (ADR-019)
+
+| Check | Test file |
+|---|---|
+| Unset `VANTA_MCP_CONFIG` wires built-in `vanta-time` (`get_time` risk 0, idempotent) | `mcp/cli-mcp-wiring.test.ts` |
+| Local `tools` map authoritative; `readOnlyHint` cannot classify; unlisted tool denied `unclassified_tool` | `mcp/cli-mcp-wiring.test.ts` |
+| Non-representable schema on a listed tool → unclassified | `mcp/cli-mcp-wiring.test.ts` |
+| `envPassthrough` forwards only listed names; child never sees unlisted parent vars or `VANTA_*` | `mcp/cli-mcp-wiring.test.ts` |
+| Required server failure fails startup; optional failure warns and registers nothing; missing passthrough var same rule | `mcp/cli-mcp-wiring.test.ts` |
+| Runtime bare tool-name collision across servers fails before seal; disabled servers not started | `mcp/cli-mcp-wiring.test.ts` |
+| CLI: invalid/missing config exits 1 without fallback; `task status`/`task approvals`/`--no-tools` ignore a broken config (S3-D6) | `mcp/cli-mcp-wiring.test.ts` |
+| Architecture guards `M2-1`…`M2-3` | `architecture.test.ts` |
+

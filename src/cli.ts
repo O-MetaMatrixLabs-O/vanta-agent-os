@@ -16,11 +16,12 @@ import { randomUUID } from "node:crypto";
 import { taskMain } from "./cli-task.js";
 import { clampApprovalTtlMs, loadConfigFromEnv } from "./config/schema.js";
 import { VantaRuntime } from "./core/runtime.js";
-import { SdkMcpGateway } from "./mcp/client.js";
-import { timeServerStdioConfig } from "./mcp/servers/time-server-config.js";
+import { loadMcpConfig } from "./mcp/config.js";
+import { buildMcpServerConfigs, ConfiguredMcpGateway } from "./mcp/configured-servers.js";
 import { OllamaProvider } from "./model/providers/ollama.js";
 import { ModelError } from "./model/types.js";
 import { createLogger } from "./observability/logger.js";
+import type { McpServerConfig } from "./mcp/client.js";
 import type { JsonValue } from "./core/types.js";
 import { buildAuthorizationRequest, toApprovalContext } from "./security/approval-context.js";
 import { buildAuthorizationAudit } from "./security/audit.js";
@@ -31,6 +32,17 @@ import { createSecuritySetup } from "./security/setup.js";
 import { TaskEngine, type ApprovalBuildInput, type ApprovalBuildResult, type ApprovalRequestBuilder } from "./tasks/engine.js";
 import { AjvArgumentValidator } from "./tools/validation.js";
 import { FileTaskStore } from "./tasks/store.js";
+
+/**
+ * MCP Stage M2 (ADR-019): load VANTA_MCP_CONFIG (unset = built-in vanta-time) and
+ * build the configured gateway + server list for createSecuritySetup. Called ONLY
+ * on paths that connect MCP tools, so offline commands never read the config (S3-D6).
+ */
+function configuredMcp(logger: ReturnType<typeof createLogger>): { gateway: ConfiguredMcpGateway; servers: McpServerConfig[] } {
+  const mcpConfig = loadMcpConfig(process.env);
+  const { servers, policies } = buildMcpServerConfigs(mcpConfig, process.env, logger);
+  return { gateway: new ConfiguredMcpGateway(logger, policies), servers };
+}
 
 interface CliArgs {
   prompt: string;
@@ -77,15 +89,17 @@ async function main(): Promise<number> {
   });
 
   const policy = createPolicySnapshot(config);
-  const gateway = new SdkMcpGateway(logger);
+  let gateway: ConfiguredMcpGateway | undefined;
 
   try {
+    const mcp = args.toolsEnabled ? configuredMcp(logger) : undefined;
+    gateway = mcp?.gateway ?? new ConfiguredMcpGateway(logger, new Map());
     const security = await createSecuritySetup({
       policy,
       logger,
       toolTimeoutMs: config.toolTimeoutMs,
       mcpGateway: gateway,
-      mcpServers: args.toolsEnabled ? [timeServerStdioConfig()] : [],
+      mcpServers: mcp ? mcp.servers : [],
     });
 
     const runtime = new VantaRuntime({
@@ -121,7 +135,7 @@ async function main(): Promise<number> {
     process.stderr.write(`[vanta] error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   } finally {
-    await gateway.close();
+    await gateway?.close();
   }
 }
 
@@ -129,17 +143,19 @@ async function runTaskCli(argv: string[]): Promise<number> {
   const config = loadConfigFromEnv();
   const logger = createLogger({ level: config.logLevel });
   const policy = createPolicySnapshot(config);
-  const gateway = new SdkMcpGateway(logger);
+  let gateway: ConfiguredMcpGateway | undefined;
   const model = new OllamaProvider({ baseUrl: config.modelEndpoint, model: config.modelName, timeoutMs: config.modelTimeoutMs });
   const build = async () => {
     // Stage 3 S3-D6: skip MCP connection for read/grant/reject/revoke/status/pause.
     const connectTools = argv[0] === "run" || argv[0] === "resume" || argv[0] === "request-approval" || argv[0] === "goal";
+    const mcp = connectTools ? configuredMcp(logger) : undefined;
+    gateway = mcp?.gateway ?? new ConfiguredMcpGateway(logger, new Map());
     const security = await createSecuritySetup({
       policy,
       logger,
       toolTimeoutMs: config.toolTimeoutMs,
       mcpGateway: gateway,
-      mcpServers: connectTools ? [timeServerStdioConfig()] : [],
+      mcpServers: mcp ? mcp.servers : [],
     });
     const runtime = new VantaRuntime({
       model,
@@ -290,7 +306,7 @@ async function runTaskCli(argv: string[]): Promise<number> {
     process.stderr.write(`[vanta] error: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   } finally {
-    await gateway.close();
+    await gateway?.close();
   }
 }
 
