@@ -221,6 +221,8 @@ describe("Stage 1 architecture (scoped approvals data model)", () => {
       "cli-task.ts": /^\.\/security\/canonicalization\.js$/,
       // ADR-019 MCP-D12: the MCP config loader may use parseStrictJson only.
       [join("mcp", "config.ts")]: /^\.\.\/security\/canonicalization\.js$/,
+      // ADR-019 Stage M2: schema hygiene for discovered tools.
+      [join("mcp", "configured-servers.ts")]: /^\.\.\/security\/canonicalization\.js$/,
     };
     for (const f of files(SRC).filter((f) => !f.startsWith(join(SRC, "security")))) {
       const rel = relative(SRC, f);
@@ -533,7 +535,9 @@ describe("MCP Stage M1 architecture (config loader, ADR-019)", () => {
     const users = files(SRC)
       .filter((f) => f !== CFG && imports(f).some((i) => /(^|\/)mcp\/config\.js$/.test(i)))
       .map((f) => relative(SRC, f));
-    expect(users).toEqual([]);
+    // Stage M2: wired only through the composition root (cli.ts) and its mcp/ helper.
+    expect(users).toEqual(["cli.ts"]);
+    expect(imports(join(SRC, "mcp", "configured-servers.ts"))).toContain("./config.js");
     expect(files(SRC).map((f) => relative(SRC, f)).filter((f) => /gateway|authority/i.test(f))).toEqual([]);
   });
 
@@ -544,5 +548,43 @@ describe("MCP Stage M1 architecture (config loader, ADR-019)", () => {
     expect(src).toMatch(/st\.uid\s*!==\s*uid/);
     expect(src).toMatch(/st\.mode\s*&\s*0o022/);
     expect(src).toMatch(/MCP_CONFIG_MAX_BYTES\s*=\s*65_536/);
+  });
+});
+
+describe("MCP Stage M2 architecture (CLI wiring, ADR-019)", () => {
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const HELP = join(SRC, "mcp", "configured-servers.ts");
+
+  it("M2-1 cli.ts loads MCP config only inside configuredMcp(), and configuredMcp() is called only on connecting paths", () => {
+    const cli = strip(readFileSync(join(SRC, "cli.ts"), "utf8"));
+    expect(cli.match(/loadMcpConfig\(/g)?.length).toBe(1);
+    const start = cli.indexOf("function configuredMcp(");
+    expect(start).toBeGreaterThan(-1);
+    const end = cli.indexOf("\n}\n", start);
+    expect(cli.slice(start, end)).toMatch(/loadMcpConfig\(/);
+    // one definition + chat (tools enabled) + task (connectTools)
+    expect(cli.match(/configuredMcp\(logger\)/g)?.length).toBe(2);
+    expect(cli).toMatch(/const mcp = args\.toolsEnabled \? configuredMcp\(logger\) : undefined;/);
+    expect(cli).toMatch(/const mcp = connectTools \? configuredMcp\(logger\) : undefined;/);
+    expect(cli).toMatch(/connectTools\s*=\s*argv\[0\]\s*===\s*"run"\s*\|\|\s*argv\[0\]\s*===\s*"resume"\s*\|\|\s*argv\[0\]\s*===\s*"request-approval"\s*\|\|\s*argv\[0\]\s*===\s*"goal"/);
+    expect(cli).not.toMatch(/timeServerStdioConfig/);
+  });
+
+  it("M2-2 configured-servers.ts never spreads process.env, never reads annotations, never decides or constructs security state", () => {
+    const src = strip(readFileSync(HELP, "utf8"));
+    expect(src).not.toMatch(/\.\.\.\s*(process\.env|parentEnv|env)\b/);
+    expect(src).not.toMatch(/Object\.assign\([^)]*process\.env/);
+    expect(src).not.toMatch(/annotations|readOnlyHint|destructiveHint/);
+    expect(src).not.toMatch(/new\s+(\w*PermissionEngine|\w*Orchestrator|\w*ToolRegistry)\b|createSecurity(Setup|Core)|\.evaluate\s*\(/);
+    expect(src).not.toMatch(/kind\s*:\s*["'](allow|deny|require_approval|allow_with_approval)["']/);
+    expect(src).not.toMatch(/\benv\s*:\s*s\.env\b/);
+    for (const i of imports(HELP)) expect(i).not.toMatch(/tasks\/|(^|\/)cli(-task)?\.js$|tools\/(permissions|orchestrator)|security\/(?!canonicalization\.js$)/);
+  });
+
+  it("M2-3 security setup, client lifecycle and registry are unchanged owners: only setup.ts seals/registers MCP tools via the gateway", () => {
+    const setup = strip(readFileSync(join(SRC, "security", "setup.ts"), "utf8"));
+    expect(setup).toMatch(/core\.registry\.seal\(\)/);
+    const help = strip(readFileSync(HELP, "utf8"));
+    expect(help).not.toMatch(/\.seal\s*\(/);
   });
 });

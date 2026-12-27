@@ -8,6 +8,13 @@ once releases begin.
 
 ## [Unreleased]
 
+### MCP Stage M2 — CLI wiring (ADR-019, MCP-D1…MCP-D16)
+
+- **Changed (`src/cli.ts`):** connecting paths load `VANTA_MCP_CONFIG` via `loadMcpConfig` and build servers through `buildMcpServerConfigs` + `ConfiguredMcpGateway`; offline task commands and chat `--no-tools` never read the config (S3-D6). Invalid or missing configured file fails startup (exit 1), no fallback.
+- **Added (`src/mcp/configured-servers.ts`):** config-to-server mapping (builtin `vanta-time`, stdio with envPassthrough-only child env), local-tools-map-only classification, unclassified for unlisted or non-representable-schema tools, required vs optional server failure handling, runtime cross-server bare tool-name collision failure before seal.
+- **Added (tests):** `tests/mcp/cli-mcp-wiring.test.ts` (12 tests) and fixture `tests/fixtures/config-stdio-server.ts`; `tests/architecture.test.ts` (`M2-1`…`M2-3`, `M1-3` updated for M2 wiring, narrow `A-4` allowance for `mcp/configured-servers.ts` → `security/canonicalization.js`).
+- **Not changed:** `src/mcp/client.ts` lifecycle (Stage M3), `src/security/**`, `src/tools/**`, `src/core/**`, `src/tasks/**`, `docs/adr/**`, dependencies; no unapproved ideas.
+
 ### MCP Stage M1 — Config loader (ADR-019, MCP-D1…MCP-D16)
 
 - **Added (`src/mcp/config.ts`):** pure `VANTA_MCP_CONFIG` loader: 64 KiB cap, `parseStrictJson`, strict closed-key v1 schema, stdio only, `builtin: "vanta-time"`, local `tools` risk map (0–4, `idempotent` default false), max 8 servers, cross-server declared tool-name collision rejection, `envPassthrough` with dangerous-name denylist, literal `env` maps rejected, file hygiene (regular file, no symlink, owner = current user, no group/world write), deep-frozen output, shared Pi limit constants (`MCP_MAX_SERVERS`, `MCP_MAX_LIST_PAGES`, `MCP_MAX_TOOLS_TOTAL`, `MCP_MAX_TOOL_OUTPUT_BYTES`). Unset means built-in `vanta-time` default; set but missing/invalid fails loudly.
