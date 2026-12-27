@@ -8,6 +8,14 @@ once releases begin.
 
 ## [Unreleased]
 
+### MCP Stage M4 — Approval-invalidation E2E suite & final docs (ADR-019, MCP-D1…MCP-D16)
+
+Completes MCP Configuration & Gateway (Stages M1–M4).
+
+- **Added (`tests/mcp/approval-invalidation-e2e.test.ts`, `tests/fixtures/approval-stdio-server.ts`):** 13 end-to-end tests over configured multi-server stdio servers covering happy-path approval grant/resume (static and goal mode), invalidation on `inputSchema` drift, local risk-map changes, approval-ceiling change and server `id` change, fail-closed denial for tools removed from the local `tools` map, deny-list precedence, hung discovery within `startupTimeoutMs` (closing the M3 test gap), and post-dispatch `callTimeoutMs` → ADR-014 A4 `BLOCKED`.
+- **Docs:** `ARCHITECTURE.md`, `TESTING.md`, `PROJECT_STATE.md`, `.env.example` (documents `VANTA_MCP_CONFIG`, envPassthrough-only).
+- **Not changed:** no production code under `src/**` (no bug exposed), `docs/adr/**`, dependencies; no unapproved ideas (`MCP-GW-I-01`..`MCP-GW-I-13`).
+
 ### MCP Stage M3 — Lifecycle, timeouts, caps, stderr capture & cleanup (ADR-019, MCP-D1…MCP-D16)
 
 - **Changed (`src/mcp/client.ts`):** piped child stderr with byte counting; pending-connect tracking and `abortPending`; tools/list page cap (16) and cursor-loop detection; per-server call serialization (1 in-flight) with slot acquired before dispatch on the executor path; per-server `callTimeoutMs` cap; deterministic 64 KiB output truncation; SIGKILL of children that survive close; idempotent removable exit hook (`installMcpExitCleanup`).

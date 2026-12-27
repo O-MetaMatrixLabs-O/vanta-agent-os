@@ -355,3 +355,18 @@ Totals after MCP Stage M1: **370 passed, 2 skipped (live Ollama)** across 32 pas
 | Exit hook idempotent/removable; kills children on parent exit; `close()` kills SIGTERM-ignoring children | `mcp/lifecycle-hygiene.test.ts` |
 | Architecture guards `M3-1`…`M3-5` | `architecture.test.ts` |
 
+### MCP Stage M4 approval-invalidation E2E tests (ADR-019)
+
+| Scenario | File |
+|---|---|
+| Happy path, static and goal mode: risk-2 configured stdio tool pauses, CLI-equivalent grant, resume executes once, `GRANTED → CONSUMED`, §8 audit | `mcp/approval-invalidation-e2e.test.ts` |
+| Schema drift (`schemaHash`) between grant and resume, static and goal mode: invalidated, not invoked, not consumed | `mcp/approval-invalidation-e2e.test.ts` |
+| Local `tools` map `riskLevel` 2 → 3 or `idempotent` change (`policyHash`): invalidated, not invoked | `mcp/approval-invalidation-e2e.test.ts` |
+| `approvalMaxRisk` 2 → 3 (`policyHash` only): invalidated, not invoked | `mcp/approval-invalidation-e2e.test.ts` |
+| Server `id` change: invalidated, not invoked | `mcp/approval-invalidation-e2e.test.ts` |
+| Tool removed from local `tools` map: unclassified (annotation ignored), denied, not invoked | `mcp/approval-invalidation-e2e.test.ts` |
+| Global deny-list addition: hard denial wins over granted approval | `mcp/approval-invalidation-e2e.test.ts` |
+| Hung `tools/list` discovery: aborted within `startupTimeoutMs`, child killed (required fails, optional skipped) | `mcp/approval-invalidation-e2e.test.ts` |
+| Post-dispatch `callTimeoutMs` on idempotent tool: `BLOCKED`, `outcomeUnknown`, never replayed (ADR-014 A4) | `mcp/approval-invalidation-e2e.test.ts` |
+
+Totals after MCP Stage M4: **416 passed, 2 skipped (live Ollama)** across 35 passed test files (1 skipped).
