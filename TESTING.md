@@ -312,3 +312,18 @@ Test-only MCP fixtures (`tests/fixtures/faulty-server.ts`) supply deliberately f
 
 - Coverage gates on `permissions.ts` / `registry.ts` once implementation thickens.
 - Contract tests for MCP JSON-RPC shapes against the official SDK.
+
+### MCP Stage M1 config loader tests (ADR-019)
+
+| Check | Test file |
+|---|---|
+| Valid load, built-in `vanta-time` default when unset, set-but-missing/empty/invalid fails (no fallback) | `mcp/config.test.ts` |
+| 64 KiB boundary (exactly 65,536 bytes accepted, +1 rejected), invalid UTF-8 rejected | `mcp/config.test.ts` |
+| Duplicate keys rejected (`parseStrictJson`); unknown keys rejected at top/server/tool level; wrong version; non-stdio transport | `mcp/config.test.ts` |
+| Group/world-writable (`0o620`, `0o602`, `0o666`, `0o660`, `0o622`), symlink, and directory rejected | `mcp/config.test.ts` |
+| Risk bounds 0–4 (rejects -1, 5, 1.5, strings), `idempotent` defaults false, `__proto__` tool name is data | `mcp/config.test.ts` |
+| Cross-server declared tool-name collision, duplicate ids, >8 servers rejected | `mcp/config.test.ts` |
+| Dangerous `envPassthrough` names rejected; literal `env` maps and inline secret fields rejected | `mcp/config.test.ts` |
+| Deep-frozen result; architecture guards `M1-1`…`M1-4` | `mcp/config.test.ts`, `architecture.test.ts` |
+
+Totals after MCP Stage M1: **370 passed, 2 skipped (live Ollama)** across 32 passed test files (1 skipped).

@@ -8,6 +8,13 @@ once releases begin.
 
 ## [Unreleased]
 
+### MCP Stage M1 — Config loader (ADR-019, MCP-D1…MCP-D16)
+
+- **Added (`src/mcp/config.ts`):** pure `VANTA_MCP_CONFIG` loader: 64 KiB cap, `parseStrictJson`, strict closed-key v1 schema, stdio only, `builtin: "vanta-time"`, local `tools` risk map (0–4, `idempotent` default false), max 8 servers, cross-server declared tool-name collision rejection, `envPassthrough` with dangerous-name denylist, literal `env` maps rejected, file hygiene (regular file, no symlink, owner = current user, no group/world write), deep-frozen output, shared Pi limit constants (`MCP_MAX_SERVERS`, `MCP_MAX_LIST_PAGES`, `MCP_MAX_TOOLS_TOTAL`, `MCP_MAX_TOOL_OUTPUT_BYTES`). Unset means built-in `vanta-time` default; set but missing/invalid fails loudly.
+- **Added (tests):** `tests/mcp/config.test.ts` (21 tests); `tests/architecture.test.ts` (narrow `A-4` allowance for `mcp/config.ts` → `security/canonicalization.js`, `M1-1`…`M1-4`).
+- **Deviation noted:** ADR-019 §4.2 allowed non-secret literal `env` constants; Stage M1 rejects any literal `env` map (stricter, per implementation brief).
+- **Not changed:** no CLI wiring (Stage M2), `src/mcp/client.ts` (Stage M3), `src/security/**`, `src/tools/**`, `src/core/**`, `src/tasks/**`, `src/cli*.ts`, `docs/adr/**`, dependencies; no unapproved ideas (`MCP-GW-I-01`..`MCP-GW-I-13`).
+
 ### Phase 4 Stage 3 — `vanta task goal` CLI & `InMemoryTransport` MCP E2E (ADR-018 complete, P4-D1…P4-D8)
 
 - **Changed (`src/cli.ts`, `src/cli-task.ts`):**
