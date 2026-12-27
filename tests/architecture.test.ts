@@ -472,6 +472,25 @@ describe("Phase 4 Stage 1 architecture (ADR-018 bounded loop foundation)", () =>
     expect(rt).not.toMatch(/while\s*\(\s*true\s*\)/);
   });
 
+  it("P4-5 tasks/loop-engine.ts keeps zero security/mcp/providers/permissions imports, never constructs decisions, and has no unbounded loops", () => {
+    const loopEngine = join(SRC, "tasks", "loop-engine.ts");
+    for (const i of imports(loopEngine)) {
+      expect(i).not.toMatch(/security\/|mcp\/|providers\/|ollama|@modelcontextprotocol/i);
+    }
+    const raw = readFileSync(loopEngine, "utf8");
+    const valueImports = [...raw.matchAll(/^import\s+(?!type)[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+    expect(valueImports.filter((i) => /permissions/.test(i))).toEqual([]);
+    const src = strip(raw);
+    expect(src).not.toMatch(/kind\s*:\s*["'](allow|deny|require_approval|allow_with_approval)["']/);
+    expect(src).not.toMatch(/\.(evaluate|execute)\s*\(|callTool|PolicyPermissionEngine/);
+    expect(src).not.toMatch(/while\s*\(\s*true\s*\)|for\s*\(\s*;\s*;\s*\)/);
+    expect(src).not.toMatch(/\bJSON\.parse\s*\(/);
+  });
+
+  it("P4-6 tasks/engine.ts still keeps zero security/ imports after Phase 4 Stage 2 wiring", () => {
+    expect(imports(join(SRC, "tasks", "engine.ts")).filter((i) => /security\//.test(i))).toEqual([]);
+  });
+
   it("P4-4 tasks/loop-types.ts never falls back to loose JSON.parse (uses injected StrictJsonParser port)", () => {
     const src = strip(readFileSync(join(SRC, "tasks", "loop-types.ts"), "utf8"));
     expect(src).not.toMatch(/\bJSON\.parse\s*\(/);
