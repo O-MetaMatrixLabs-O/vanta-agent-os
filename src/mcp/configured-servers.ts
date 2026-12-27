@@ -20,7 +20,8 @@ import type { JsonValue, RiskLevel } from "../core/types.js";
 import type { Logger } from "../observability/logger.js";
 import { canonicalize } from "../security/canonicalization.js";
 import type { ToolDefinition, ToolRegistry } from "../tools/registry.js";
-import { SdkMcpGateway, type McpServerConfig } from "./client.js";
+import { installMcpExitCleanup, SdkMcpGateway, type McpServerConfig } from "./client.js";
+import { MCP_MAX_TOOLS_TOTAL } from "./config.js";
 import type { McpConfig, McpConfiguredServer } from "./config.js";
 import { timeServerStdioConfig } from "./servers/time-server-config.js";
 
@@ -34,6 +35,8 @@ export class McpStartupError extends Error {
 interface ServerPolicy {
   readonly required: boolean;
   readonly tools: McpConfiguredServer["tools"];
+  /** Stage M3: budget for connect + initialize + discovery. */
+  readonly startupTimeoutMs: number;
 }
 
 function hasOwn(obj: object, key: string): boolean {
@@ -92,7 +95,8 @@ export function buildMcpServerConfigs(
       toolIdempotent[name] = c.idempotent === true;
     }
     servers.push({ ...base, toolRisk, toolIdempotent });
-    policies.set(s.id, { required: s.required, tools: s.tools });
+    servers[servers.length - 1] = { ...servers[servers.length - 1]!, ...(s.callTimeoutMs !== undefined ? { callTimeoutMs: s.callTimeoutMs } : {}) };
+    policies.set(s.id, { required: s.required, tools: s.tools, startupTimeoutMs: s.startupTimeoutMs });
   }
   return { servers, policies };
 }
@@ -118,19 +122,54 @@ export class ConfiguredMcpGateway extends SdkMcpGateway {
   private readonly log: Logger;
   private readonly skipped = new Set<string>();
   private readonly owners = new Map<string, string>();
+  /** Stage M3: startup deadline per server, set when connect begins. */
+  private readonly deadlines = new Map<string, number>();
+  private discoveredTotal = 0;
+  private readonly removeExitHook: () => void;
 
   constructor(logger: Logger, policies: Map<string, ServerPolicy>) {
     super(logger);
     this.log = logger;
     this.policies = policies;
+    this.removeExitHook = installMcpExitCleanup();
+  }
+
+  private startupTimeout(id: string): number {
+    return this.policies.get(id)?.startupTimeoutMs ?? 10_000;
+  }
+
+  /** Run a startup phase within the server's remaining startup budget. */
+  private async withStartupBudget<T>(id: string, phase: string, work: () => Promise<T>): Promise<T> {
+    const deadline = this.deadlines.get(id) ?? Date.now() + this.startupTimeout(id);
+    const remaining = deadline - Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (remaining <= 0) throw new McpStartupError('MCP server "' + id + '" exceeded its startup timeout before ' + phase);
+      return await Promise.race([
+        work(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new McpStartupError('MCP server "' + id + '" timed out during ' + phase + " (startupTimeoutMs)")),
+            remaining,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private policy(id: string): ServerPolicy {
-    return this.policies.get(id) ?? { required: true, tools: {} };
+    return this.policies.get(id) ?? { required: true, tools: {}, startupTimeoutMs: 10_000 };
   }
 
   private async skipOrThrow(id: string, phase: string, err: unknown): Promise<void> {
     const message = err instanceof Error ? err.message : String(err);
+    try {
+      await this.abortPending(id);
+    } catch {
+      // best effort
+    }
     try {
       await this.close(id);
     } catch {
@@ -144,18 +183,25 @@ export class ConfiguredMcpGateway extends SdkMcpGateway {
   }
 
   override async connect(config: McpServerConfig): Promise<void> {
+    this.deadlines.set(config.id, Date.now() + this.startupTimeout(config.id));
     try {
-      await super.connect(config);
+      await this.withStartupBudget(config.id, "connect", () => super.connect(config));
     } catch (err) {
+      // skipOrThrow closes the server; SdkMcpGateway also kills a child left by a failed connect.
       await this.skipOrThrow(config.id, "connect", err);
     }
+  }
+
+  override async close(serverId?: string): Promise<void> {
+    await super.close(serverId);
+    if (serverId === undefined) this.removeExitHook();
   }
 
   override async registerTools(serverId: string, registry: ToolRegistry): Promise<ToolDefinition[]> {
     if (this.skipped.has(serverId)) return [];
     let discovered: ToolDefinition[];
     try {
-      discovered = await this.listTools(serverId);
+      discovered = await this.withStartupBudget(serverId, "discovery", () => this.listTools(serverId));
     } catch (err) {
       await this.skipOrThrow(serverId, "discovery", err);
       return [];
@@ -178,6 +224,15 @@ export class ConfiguredMcpGateway extends SdkMcpGateway {
         throw new McpStartupError('MCP tool name collision: "' + t.name + '" is already registered');
       }
     }
+
+    // Stage M3 (MCP-D10): total discovered tools across all servers is bounded.
+    if (this.discoveredTotal + discovered.length > MCP_MAX_TOOLS_TOTAL) {
+      await this.close(serverId);
+      throw new McpStartupError(
+        'MCP tool discovery exceeded ' + MCP_MAX_TOOLS_TOTAL + " tools in total (server " + JSON.stringify(serverId) + ")",
+      );
+    }
+    this.discoveredTotal += discovered.length;
 
     const policy = this.policy(serverId);
     const out: ToolDefinition[] = [];

@@ -341,3 +341,17 @@ Totals after MCP Stage M1: **370 passed, 2 skipped (live Ollama)** across 32 pas
 | CLI: invalid/missing config exits 1 without fallback; `task status`/`task approvals`/`--no-tools` ignore a broken config (S3-D6) | `mcp/cli-mcp-wiring.test.ts` |
 | Architecture guards `M2-1`…`M2-3` | `architecture.test.ts` |
 
+### MCP Stage M3 lifecycle & hygiene tests (ADR-019)
+
+| Check | Test file |
+|---|---|
+| `startupTimeoutMs` kills a hung required child and fails startup; optional hung server skipped with no leaked child | `mcp/lifecycle-hygiene.test.ts` |
+| `callTimeoutMs` ends a hung call as an error/timeout, not retried | `mcp/lifecycle-hygiene.test.ts` |
+| At most 1 in-flight call per server (concurrency recorded by fixture = 1) | `mcp/lifecycle-hygiene.test.ts` |
+| 16-page cap (17 pages rejected, 16 accepted); cursor loop rejected | `mcp/lifecycle-hygiene.test.ts` |
+| 256 total tools across servers (257 rejected, 256 accepted) | `mcp/lifecycle-hygiene.test.ts` |
+| 64 KiB output truncation deterministic and within cap; oversized structured content dropped | `mcp/lifecycle-hygiene.test.ts` |
+| Child stderr piped and counted, content never logged | `mcp/lifecycle-hygiene.test.ts` |
+| Exit hook idempotent/removable; kills children on parent exit; `close()` kills SIGTERM-ignoring children | `mcp/lifecycle-hygiene.test.ts` |
+| Architecture guards `M3-1`…`M3-5` | `architecture.test.ts` |
+

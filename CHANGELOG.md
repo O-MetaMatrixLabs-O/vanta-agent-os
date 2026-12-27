@@ -8,6 +8,13 @@ once releases begin.
 
 ## [Unreleased]
 
+### MCP Stage M3 — Lifecycle, timeouts, caps, stderr capture & cleanup (ADR-019, MCP-D1…MCP-D16)
+
+- **Changed (`src/mcp/client.ts`):** piped child stderr with byte counting; pending-connect tracking and `abortPending`; tools/list page cap (16) and cursor-loop detection; per-server call serialization (1 in-flight) with slot acquired before dispatch on the executor path; per-server `callTimeoutMs` cap; deterministic 64 KiB output truncation; SIGKILL of children that survive close; idempotent removable exit hook (`installMcpExitCleanup`).
+- **Changed (`src/mcp/configured-servers.ts`):** `startupTimeoutMs` budget across connect and discovery, abort of pending children on startup failure, `callTimeoutMs` passed to the gateway, 256 total discovered tools cap across servers, exit-hook installation.
+- **Added (tests):** `tests/mcp/lifecycle-hygiene.test.ts` (13 tests) and fixture `tests/fixtures/lifecycle-stdio-server.ts`; `tests/architecture.test.ts` (`M3-1`…`M3-5`).
+- **Not changed:** `src/security/**`, `src/tools/**`, `src/core/**`, `src/tasks/**`, `src/cli*.ts`, `docs/adr/**`, dependencies; no M4 suite and no unapproved ideas.
+
 ### MCP Stage M2 — CLI wiring (ADR-019, MCP-D1…MCP-D16)
 
 - **Changed (`src/cli.ts`):** connecting paths load `VANTA_MCP_CONFIG` via `loadMcpConfig` and build servers through `buildMcpServerConfigs` + `ConfiguredMcpGateway`; offline task commands and chat `--no-tools` never read the config (S3-D6). Invalid or missing configured file fails startup (exit 1), no fallback.
