@@ -219,6 +219,8 @@ describe("Stage 1 architecture (scoped approvals data model)", () => {
       [join("tasks", "types.ts")]: /^\.\.\/security\/approval-types\.js$/,
       "cli.ts": /^\.\/security\/(approval-context|approval-types|audit|canonicalization)\.js$/,
       "cli-task.ts": /^\.\/security\/canonicalization\.js$/,
+      // ADR-019 MCP-D12: the MCP config loader may use parseStrictJson only.
+      [join("mcp", "config.ts")]: /^\.\.\/security\/canonicalization\.js$/,
     };
     for (const f of files(SRC).filter((f) => !f.startsWith(join(SRC, "security")))) {
       const rel = relative(SRC, f);
@@ -504,5 +506,43 @@ describe("Phase 4 Stage 1 architecture (ADR-018 bounded loop foundation)", () =>
   it("P4-4 tasks/loop-types.ts never falls back to loose JSON.parse (uses injected StrictJsonParser port)", () => {
     const src = strip(readFileSync(join(SRC, "tasks", "loop-types.ts"), "utf8"));
     expect(src).not.toMatch(/\bJSON\.parse\s*\(/);
+  });
+});
+
+describe("MCP Stage M1 architecture (config loader, ADR-019)", () => {
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const CFG = join(SRC, "mcp", "config.ts");
+
+  it("M1-1 config.ts parses only with parseStrictJson (no loose JSON.parse) and imports only fs, path, and canonicalization", () => {
+    const src = strip(readFileSync(CFG, "utf8"));
+    expect(src).toMatch(/parseStrictJson\s*\(/);
+    expect(src).not.toMatch(/JSON\.parse/);
+    expect(imports(CFG).sort()).toEqual(["../security/canonicalization.js", "node:fs", "node:path"]);
+  });
+
+  it("M1-2 config.ts never spawns processes, connects MCP, registers tools, or decides", () => {
+    const src = strip(readFileSync(CFG, "utf8"));
+    expect(src).not.toMatch(/child_process|\bspawn|execFile|execSync|fork\s*\(|@modelcontextprotocol/);
+    expect(src).not.toMatch(/\.(evaluate|invoke|execute|register|connect|seal)\s*\(/);
+    expect(src).not.toMatch(/new\s+(\w*PermissionEngine|\w*Orchestrator|\w*ToolRegistry|SdkMcpGateway)\b/);
+    expect(src).not.toMatch(/kind\s*:\s*["'](allow|deny|require_approval|allow_with_approval)["']/);
+    expect(src).not.toMatch(/annotations|readOnlyHint/);
+  });
+
+  it("M1-3 config.ts is not wired into production code yet (Stage M2) and no *gateway* file exists under src/", () => {
+    const users = files(SRC)
+      .filter((f) => f !== CFG && imports(f).some((i) => /(^|\/)mcp\/config\.js$/.test(i)))
+      .map((f) => relative(SRC, f));
+    expect(users).toEqual([]);
+    expect(files(SRC).map((f) => relative(SRC, f)).filter((f) => /gateway|authority/i.test(f))).toEqual([]);
+  });
+
+  it("M1-4 config.ts enforces the file hygiene checks (regular file, owner, mode 0o022, size cap)", () => {
+    const src = strip(readFileSync(CFG, "utf8"));
+    expect(src).toMatch(/O_NOFOLLOW/);
+    expect(src).toMatch(/\.isFile\(\)/);
+    expect(src).toMatch(/st\.uid\s*!==\s*uid/);
+    expect(src).toMatch(/st\.mode\s*&\s*0o022/);
+    expect(src).toMatch(/MCP_CONFIG_MAX_BYTES\s*=\s*65_536/);
   });
 });
