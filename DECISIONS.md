@@ -263,3 +263,10 @@ Format: short ADR entries. Status values: **Proposed** | **Accepted** | **Supers
 - **S4-D4:** Keep full ADR-017 §8 `authorization` audit block (`IDEA-017` / `SA-77`) in Stage 5; Stage 4 writes `approvalId` & `bindingHash` on `step_dispatched`.
 - **S4-D5:** Keep `risk_exceeds_autonomy` at autonomy ≥ 1 as `FAILED` in Stage 4 (matching Stage 2 D-9).
 - **S4-D6:** Update operational docs (`ARCHITECTURE.md`, `TESTING.md`, `CHANGELOG.md`, `DECISIONS.md`, `PROJECT_STATE.md`); leave merged ADRs (`docs/adr/**`) untouched.
+
+### Stage 5 — Provenance hardening & ADR-017 §8 authorization audit (ADR-017 complete): **Approved for implementation by owner (S5-D1…S5-D5); PR pending owner review.**
+- **S5-D1:** Fix transitive simulated (dry-run) taint in `src/tasks/engine.ts` (`isStepTaintedBySimulation` + `usesSimulatedInput` for tool `$fromStep` chains and model steps consuming prior simulated outputs), with zero changes to Stage 1 `approval-types.ts` or frozen vectors.
+- **S5-D2:** Add pure, decision-free `src/security/audit.ts` (`"vanta-args-v1\n"` `argHash` + deep-frozen `buildAuthorizationAudit`) wired via `ApprovalRequestBuilder.buildAudit` from `src/cli.ts`; narrowly update `A-4` so `audit.ts` is consumed only by `cli.ts`.
+- **S5-D3:** Attach optional `authorization?: AuthorizationAuditRecord` to tool `step_dispatched` and undispatched tool `step_finished` (backward-compatible pre-Stage-5 replay), store optional `lastAuthorization?` on `StepRecord`, and show a compact `\uXXXX`-escaped `auth:` line in `task status` without raw args or duplicated approver identity.
+- **S5-D4:** Emit flat `task.authorization` structured log events via `Logger` (never nesting under `"authorization"` in `fields` to avoid `logger.ts` `/authorization/i` redaction, never logging raw `args`), enforced by `S5-3`.
+- **S5-D5:** Add behavioral tests for `SA-80` (Phase 1 `runTurn` ignores task approvals) and `SA-81` (forged approval JSON in model output has zero effect) alongside `SA-72…SA-77` and `SA-85`, completing 86/86 ADR-017 coverage.

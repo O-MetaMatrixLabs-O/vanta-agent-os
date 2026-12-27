@@ -212,24 +212,25 @@ describe("Stage 1 architecture (scoped approvals data model)", () => {
     }
   });
 
-  it("A-4 Stage 1/2 modules are consumed only by approval-context.ts, tasks/types.ts (approval-types), cli.ts, and cli-task.ts (S3-D2)", () => {
+  it("A-4 Stage 1/2/5 modules are consumed only by approval-context.ts, audit.ts, tasks/types.ts (approval-types), cli.ts, and cli-task.ts (S3-D2, S5-D2)", () => {
     const CTX = join(SRC, "security", "approval-context.ts");
+    const AUDIT = join(SRC, "security", "audit.ts");
     const allowedOutside: Record<string, RegExp> = {
       [join("tasks", "types.ts")]: /^\.\.\/security\/approval-types\.js$/,
-      "cli.ts": /^\.\/security\/(approval-context|approval-types)\.js$/,
+      "cli.ts": /^\.\/security\/(approval-context|approval-types|audit)\.js$/,
       "cli-task.ts": /^\.\/security\/canonicalization\.js$/,
     };
     for (const f of files(SRC).filter((f) => !f.startsWith(join(SRC, "security")))) {
       const rel = relative(SRC, f);
       const allow = allowedOutside[rel];
       for (const i of imports(f)) {
-        if (/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context)\.js$/.test(i)) {
+        if (/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context|audit)\.js$/.test(i)) {
           expect(allow !== undefined && allow.test(i), `${rel} -> ${i}`).toBe(true);
         }
       }
     }
-    for (const f of files(join(SRC, "security")).filter((f) => !NEW.includes(f) && f !== CTX)) {
-      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context)\.js$/);
+    for (const f of files(join(SRC, "security")).filter((f) => !NEW.includes(f) && f !== CTX && f !== AUDIT)) {
+      for (const i of imports(f)) expect(i, relative(SRC, f)).not.toMatch(/(canonicalization|hashing|policy-fingerprint|approval-types|approval-context|audit)\.js$/);
     }
   });
 
@@ -400,5 +401,50 @@ describe("Stage 4 architecture (ADR-014 A4 conformance + atomic consumption & ex
       expect(m.index!).toBeLessThan(dispEnd);
     }
     expect(typesSrc.slice(dispStart, dispEnd)).toMatch(/approvalTransition\s*\(\s*rec\.state\s*,\s*["']CONSUMED["']\s*\)/);
+  });
+});
+
+describe("Stage 5 architecture (provenance hardening & ADR-017 §8 audit)", () => {
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it("S5-1 security/audit.ts is pure and decision-free (never imports permissions/orchestrator/tasks/cli or constructs decisions)", () => {
+    const auditFile = join(SRC, "security", "audit.ts");
+    const raw = readFileSync(auditFile, "utf8");
+    const src = strip(raw);
+    for (const i of imports(auditFile)) {
+      expect(i).not.toMatch(/permissions|orchestrator|mcp\/|tasks\/|cli/);
+    }
+    expect(src).not.toMatch(/\.(evaluate|invoke|execute|dispatch|resume|consume)\s*\(|PermissionDecision|kind\s*:\s*["'](allow|deny|require_approval|allow_with_approval)["']/);
+  });
+
+  it("S5-2 transitive simulated taint in engine.ts: usesSimulatedInput covers model & tool steps via isStepTaintedBySimulation", () => {
+    const eng = strip(readFileSync(join(SRC, "tasks", "engine.ts"), "utf8"));
+    expect(eng).toMatch(/function\s+isStepTaintedBySimulation\s*\(/);
+    expect(eng).toMatch(/step\?\.simulated\s*===\s*true\s*\|\|\s*step\?\.usedSimulatedInput\s*===\s*true/);
+    const fnStart = eng.indexOf("function usesSimulatedInput(");
+    const fnEnd = eng.indexOf("function resolveArgs(");
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const body = eng.slice(fnStart, fnEnd);
+    expect(body).toMatch(/spec\.kind\s*===\s*["']model["']/);
+    expect(body).toMatch(/isStepTaintedBySimulation\s*\(/);
+  });
+
+  it("S5-3 engine.ts never nests an 'authorization' key inside logger fields (prevents logger.ts:56 redaction)", () => {
+    const eng = strip(readFileSync(join(SRC, "tasks", "engine.ts"), "utf8"));
+    const auditStart = eng.indexOf("private buildStepAudit(");
+    const auditEnd = eng.indexOf("private async withLock(");
+    expect(auditStart).toBeGreaterThan(-1);
+    expect(auditEnd).toBeGreaterThan(auditStart);
+    const body = eng.slice(auditStart, auditEnd);
+    expect(body).toMatch(/task\.authorization/);
+    expect(body).not.toMatch(/fields\s*:\s*\{[^}]*\bauthorization\s*:/);
+    expect(body).not.toMatch(/fields\s*:\s*\{[^}]*\bargs\s*:/);
+  });
+
+  it("S5-4 audit.ts is consumed only by cli.ts and tasks/engine.ts keeps zero security/ imports", () => {
+    const consumers = files(SRC).filter((f) => imports(f).some((i) => /(^|\/)audit\.js$/.test(i)));
+    expect(consumers.map((f) => relative(SRC, f))).toEqual(["cli.ts"]);
+    expect(imports(join(SRC, "tasks", "engine.ts")).filter((i) => /security\//.test(i))).toEqual([]);
   });
 });

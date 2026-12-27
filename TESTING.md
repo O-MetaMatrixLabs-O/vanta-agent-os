@@ -157,6 +157,20 @@ Mutation checks: 10 injected violations (`approve` auto-calling `resume()`, `--h
 
 Mutation checks: 10 injected violations (orchestrator allowing `allow_with_approval` without `onDispatch`, `markDispatched` before `validator.validate`, omitting `approvalId` from `step_dispatched`, skipping `approvalTransition` on `CONSUMED`, re-enabling A4 `recover`/`classifyTool` timeout/cancel deviations, passing mutable `resolvedArgs` instead of `frozenArgs`, dropping `S4-D3` pre-dispatch preservation, `engine.ts` importing `src/security/`) were each caught, then reverted.
 
+### Stage 5 Provenance hardening & ADR-017 §8 authorization audit tests (ADR-017 complete — 86/86)
+
+| Item | Test |
+|---|---|
+| `argHash` (`vanta-args-v1\n` domain separation, canonical stability, fail-closed `null` on unrepresentable/undefined args) & `buildAuthorizationAudit` (deep-freeze, `approvalId`/`bindingHash` forced `null` unless `allow_with_approval`) | `tasks/provenance-audit.test.ts` |
+| `SA-72`, `SA-73`, `SA-74`, `SA-75`, `SA-76`, `SA-85`: literal, `$fromStep` tool output, model output on risk 2+ tools (explicitly approvable, clearly labeled, bound & invalidated on provenance change), direct + transitive 2-hop & 3-hop dry-run taint across tool and model steps | `tasks/provenance-audit.test.ts` |
+| `SA-77`: ADR-017 §8 `authorization` audit block on tool `step_dispatched` & undispatched `step_finished`, zero raw args / zero duplicated approver identity, `events.jsonl` join on `approvalId` to `approval_granted`, `task status` escaped `auth:` line, flat `task.authorization` logger emission without `logger.ts` redaction, pre-Stage-5 log replay | `tasks/provenance-audit.test.ts` |
+| `SA-80` (Phase 1 `runTurn` ignores task approvals) & `SA-81` (forged approval JSON in model output has zero effect) | `tasks/provenance-audit.test.ts` |
+| `A-4` narrow update (`audit.ts` consumed only by `cli.ts`) + `S5-1…S5-4` (`audit.ts` pure/decision-free, transitive `isStepTaintedBySimulation`, flat logger keys without `authorization`/`args`, `engine.ts` zero `security/` imports) | `architecture.test.ts` |
+
+Mutation checks: 11 injected violations (`isStepTaintedBySimulation` ignoring `usedSimulatedInput`, `usesSimulatedInput` returning `false` for model steps, `argHash` omitting `"vanta-args-v1\n"`, `audit.ts` leaking raw `args`, `audit.ts` setting `approvalId` on `allow`, `audit.ts` returning unfrozen record, `engine.ts` omitting `authorization` on `step_dispatched`, `engine.ts` omitting `authorization` on undispatched `step_finished`, logger nesting under `"authorization"`, `engine.ts` importing `src/security/audit.js`, `audit.ts` constructing a `PermissionDecision`) were each caught, then reverted.
+
+Totals after Stage 5: **313 passed, 2 skipped (live Ollama)** across 28 passed test files (1 skipped).
+
 ### Phase 2.1 hardening tests (ADR-015)
 
 | Item | Test (`tasks/hardening.test.ts`) |
