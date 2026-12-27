@@ -448,3 +448,32 @@ describe("Stage 5 architecture (provenance hardening & ADR-017 §8 audit)", () =
     expect(imports(join(SRC, "tasks", "engine.ts")).filter((i) => /security\//.test(i))).toEqual([]);
   });
 });
+
+describe("Phase 4 Stage 1 architecture (ADR-018 bounded loop foundation)", () => {
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it("P4-1 tasks/loop-types.ts keeps zero security/, mcp/, providers/, ollama, or permissions imports (P4-D7)", () => {
+    const loopTypes = join(SRC, "tasks", "loop-types.ts");
+    for (const i of imports(loopTypes)) {
+      expect(i).not.toMatch(/security\/|mcp\/|providers\/|ollama|permissions|@modelcontextprotocol/i);
+    }
+  });
+
+  it("P4-2 tasks/loop-types.ts never constructs decisions, never executes tools, and has no unbounded loops", () => {
+    const src = strip(readFileSync(join(SRC, "tasks", "loop-types.ts"), "utf8"));
+    expect(src).not.toMatch(/kind\s*:\s*["'](allow|deny|require_approval|allow_with_approval)["']/);
+    expect(src).not.toMatch(/\.(evaluate|invoke|execute|dispatch)\s*\(|callTool|PolicyPermissionEngine/);
+    expect(src).not.toMatch(/while\s*\(\s*true\s*\)|for\s*\(\s*;\s*;\s*\)/);
+  });
+
+  it("P4-3 Phase 1 runtime isolation: core/runtime.ts remains bounded to a single tool round (SA-80)", () => {
+    const rt = strip(readFileSync(join(SRC, "core", "runtime.ts"), "utf8"));
+    expect(rt).not.toMatch(/loop-types|loopLimits|PLANNING|EVALUATING/);
+    expect(rt).not.toMatch(/while\s*\(\s*true\s*\)/);
+  });
+
+  it("P4-4 tasks/loop-types.ts never falls back to loose JSON.parse (uses injected StrictJsonParser port)", () => {
+    const src = strip(readFileSync(join(SRC, "tasks", "loop-types.ts"), "utf8"));
+    expect(src).not.toMatch(/\bJSON\.parse\s*\(/);
+  });
+});

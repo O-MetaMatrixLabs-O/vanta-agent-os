@@ -6,6 +6,7 @@
 
 import type { AutonomyLevel, JsonValue, RiskLevel } from "../core/types.js";
 import { TaskStatus } from "../core/task.js";
+import type { LoopLimits, LoopStopReason, LoopUsage } from "./loop-types.js";
 import {
   approvalTransition,
   type ApprovalEnvelope,
@@ -16,8 +17,8 @@ import {
 
 export { TaskStatus };
 
-/** Statuses used by the Phase 2 engine. Others in the enum are reserved for later phases. */
-export type Phase2TaskStatus =
+/** Statuses used by static Phase 2 tasks (mode="steps"). */
+export type StaticTaskStatus =
   | TaskStatus.CREATED
   | TaskStatus.EXECUTING
   | TaskStatus.PAUSED
@@ -27,7 +28,13 @@ export type Phase2TaskStatus =
   | TaskStatus.FAILED
   | TaskStatus.CANCELLED;
 
-/** Allowed transitions. BLOCKED has no exits in Phase 2 (D5; IDEA-009). Terminal states have none. */
+/** Active task statuses across Phase 2 & Phase 4 (activates reserved PLANNING & EVALUATING per ADR-018 P4-D2). */
+export type Phase4TaskStatus = StaticTaskStatus | TaskStatus.PLANNING | TaskStatus.EVALUATING;
+
+/** Compatibility alias for TaskRecord.status. Static tasks remain restricted to StaticTaskStatus via TRANSITIONS. */
+export type Phase2TaskStatus = Phase4TaskStatus;
+
+/** Allowed transitions for static Phase 2 tasks. BLOCKED has no exits (D5; IDEA-009). Terminal states have none. */
 export const TRANSITIONS: Readonly<Record<Phase2TaskStatus, readonly Phase2TaskStatus[]>> = {
   [TaskStatus.CREATED]: [TaskStatus.EXECUTING, TaskStatus.CANCELLED],
   [TaskStatus.EXECUTING]: [
@@ -44,10 +51,48 @@ export const TRANSITIONS: Readonly<Record<Phase2TaskStatus, readonly Phase2TaskS
   [TaskStatus.COMPLETED]: [],
   [TaskStatus.FAILED]: [],
   [TaskStatus.CANCELLED]: [],
+  [TaskStatus.PLANNING]: [],
+  [TaskStatus.EVALUATING]: [],
 };
 
-export function canTransition(from: Phase2TaskStatus, to: Phase2TaskStatus): boolean {
-  return TRANSITIONS[from]?.includes(to) ?? false;
+export function canTransition(from: Phase4TaskStatus, to: Phase4TaskStatus): boolean {
+  return (TRANSITIONS as Record<string, readonly string[]>)[from]?.includes(to) ?? false;
+}
+
+/** Task execution mode: fixed Phase 2 step list ("steps", default) or Phase 4 bounded goal loop ("goal"). */
+export type TaskMode = "steps" | "goal";
+
+/** Allowed transitions for Phase 4 goal tasks. Terminal states & BLOCKED remain strictly absorbing. */
+export const GOAL_TRANSITIONS: Readonly<Record<Phase4TaskStatus, readonly Phase4TaskStatus[]>> = {
+  [TaskStatus.CREATED]: [TaskStatus.PLANNING, TaskStatus.CANCELLED],
+  [TaskStatus.PLANNING]: [TaskStatus.EVALUATING, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED],
+  [TaskStatus.EVALUATING]: [
+    TaskStatus.EXECUTING,
+    TaskStatus.PLANNING,
+    TaskStatus.COMPLETED,
+    TaskStatus.FAILED,
+    TaskStatus.PAUSED,
+    TaskStatus.CANCELLED,
+  ],
+  [TaskStatus.EXECUTING]: [
+    TaskStatus.PLANNING,
+    TaskStatus.AWAITING_APPROVAL,
+    TaskStatus.PAUSED,
+    TaskStatus.BLOCKED,
+    TaskStatus.FAILED,
+    TaskStatus.CANCELLED,
+  ],
+  [TaskStatus.PAUSED]: [TaskStatus.PLANNING, TaskStatus.EXECUTING, TaskStatus.CANCELLED],
+  [TaskStatus.AWAITING_APPROVAL]: [TaskStatus.EXECUTING, TaskStatus.CANCELLED],
+  [TaskStatus.BLOCKED]: [],
+  [TaskStatus.COMPLETED]: [],
+  [TaskStatus.FAILED]: [],
+  [TaskStatus.CANCELLED]: [],
+};
+
+export function canTransitionForMode(mode: TaskMode, from: Phase4TaskStatus, to: Phase4TaskStatus): boolean {
+  if (mode === "goal") return GOAL_TRANSITIONS[from]?.includes(to) ?? false;
+  return canTransition(from, to);
 }
 
 export class InvalidTransitionError extends Error {
@@ -233,7 +278,7 @@ export interface TaskRecord {
   id: string;
   name: string;
   definition: TaskDefinition;
-  status: Phase2TaskStatus;
+  status: Phase4TaskStatus;
   statusReason?: string;
   createdAt: number;
   updatedAt: number;
@@ -251,6 +296,22 @@ export interface TaskRecord {
   openIntent?: { stepId: string; attempt: number; idempotent: boolean; dispatched?: boolean };
   /** Scoped approval records for this task (Stage 3, ADR-017). Omitted when empty. */
   approvals?: Record<string, TaskApprovalEntry>;
+  /** Phase 4 (ADR-018): execution mode. Omitted in pre-Phase-4 logs (treated as "steps"). */
+  mode?: TaskMode;
+  /** Phase 4: immutable user goal for mode="goal" tasks. */
+  goal?: string;
+  /** Phase 4: immutable clamped loop budgets snapshotted at creation. */
+  loopLimits?: LoopLimits;
+  /** Phase 4: monotonic loop usage counters. */
+  loopUsage?: LoopUsage;
+  /** Phase 4: explicit machine-readable stop reason. */
+  stopReason?: LoopStopReason;
+  /** Phase 4: final answer produced by planner "finish" action. */
+  finalAnswer?: string;
+  /** Phase 4: dynamically planned tool steps indexed by stepId. */
+  plannedSteps?: Record<string, { readonly tool: string; readonly args: Record<string, JsonValue>; readonly plannedBy: string; readonly rationale: string }>;
+  /** Phase 4: recent (tool, argHash) action fingerprints for stall detection. */
+  recentActionFingerprints?: string[];
 }
 
 /** Local CLI approver identity (audit only, not authentication; ADR-017 §14). */
@@ -275,7 +336,7 @@ export interface TaskApprovalEntry extends ApprovalRecord {
 
 export type TaskEvent =
   | { type: "created"; at: number; task: TaskRecord }
-  | { type: "status"; at: number; to: Phase2TaskStatus; reason?: string }
+  | { type: "status"; at: number; to: Phase4TaskStatus; reason?: string }
   | { type: "step_started"; at: number; stepId: string; attempt: number; idempotent: boolean }
   /** Checkpoint written immediately before the external call is sent. */
   | { type: "step_dispatched"; at: number; stepId: string; attempt: number; approvalId?: string; bindingHash?: BindingHash; authorization?: AuthorizationAuditRecord }
@@ -328,7 +389,11 @@ export type TaskEvent =
       reason: string;
     }
   | { type: "approval_expired"; at: number; approvalId: string }
-  | { type: "approval_invalidated"; at: number; approvalId: string; reason: string; oldHash?: string; newHash?: string };
+  | { type: "approval_invalidated"; at: number; approvalId: string; reason: string; oldHash?: string; newHash?: string }
+  | { type: "loop_cycle_started"; at: number; cycle: number; planStepId: string }
+  | { type: "step_planned"; at: number; cycle: number; stepId: string; tool: string; args: Record<string, JsonValue>; plannedBy: string; rationale: string }
+  | { type: "loop_usage"; at: number; modelCallsDelta: number; tokensDelta: number; consecutiveErrors: number; actionFingerprint?: string }
+  | { type: "loop_finished"; at: number; stopReason: LoopStopReason; answer?: string };
 
 /** Pure reducer. Enforces the transition table; throws on invalid events. */
 export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord {
@@ -346,7 +411,7 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
   };
   switch (e.type) {
     case "status":
-      if (!canTransition(t.status, e.to)) throw new InvalidTransitionError(t.status, e.to);
+      if (!canTransitionForMode(t.mode ?? "steps", t.status, e.to)) throw new InvalidTransitionError(t.status, e.to);
       t.status = e.to;
       t.statusReason = e.reason;
       if (t.approvals) {
@@ -368,8 +433,9 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       }
       break;
     case "step_started": {
-      if (t.status !== TaskStatus.EXECUTING) throw new Error(`step_started while ${t.status}`);
       const s = step(e.stepId);
+      const allowedPlanning = t.mode === "goal" && t.status === TaskStatus.PLANNING && s.kind === "model";
+      if (t.status !== TaskStatus.EXECUTING && !allowedPlanning) throw new Error(`step_started while ${t.status}`);
       s.status = "RUNNING";
       t.openIntent = { stepId: e.stepId, attempt: e.attempt, idempotent: e.idempotent, dispatched: false };
       break;
@@ -492,6 +558,58 @@ export function reduce(state: TaskRecord | undefined, e: TaskEvent): TaskRecord 
       if (!rec) throw new Error(`unknown approval ${e.approvalId}`);
       approvalTransition(rec.state, "INVALIDATED");
       t.approvals![e.approvalId] = { ...rec, state: "INVALIDATED", reason: e.reason };
+      break;
+    }
+    case "loop_cycle_started": {
+      if (t.mode !== "goal") throw new Error("loop_cycle_started requires mode=goal");
+      if (t.status !== TaskStatus.PLANNING) throw new Error(`loop_cycle_started while ${t.status}`);
+      t.loopUsage ??= { cycles: 0, modelCalls: 0, tokensUsed: 0, consecutiveErrors: 0 };
+      if (!Number.isInteger(e.cycle) || e.cycle !== t.loopUsage.cycles + 1) {
+        throw new Error(`non-monotonic loop cycle ${e.cycle} (expected ${t.loopUsage.cycles + 1})`);
+      }
+      if (t.steps.some((x) => x.id === e.planStepId)) throw new Error(`duplicate step id ${e.planStepId}`);
+      t.loopUsage.cycles = e.cycle;
+      t.steps.push({ id: e.planStepId, kind: "model", status: "PENDING", attempts: 0 });
+      break;
+    }
+    case "step_planned": {
+      if (t.mode !== "goal") throw new Error("step_planned requires mode=goal");
+      if (t.steps.some((x) => x.id === e.stepId)) throw new Error(`duplicate step id ${e.stepId}`);
+      t.steps.push({ id: e.stepId, kind: "tool", status: "PENDING", attempts: 0 });
+      t.plannedSteps ??= {};
+      t.plannedSteps[e.stepId] = {
+        tool: e.tool,
+        args: structuredClone(e.args),
+        plannedBy: e.plannedBy,
+        rationale: e.rationale,
+      };
+      break;
+    }
+    case "loop_usage": {
+      if (t.mode !== "goal") throw new Error("loop_usage requires mode=goal");
+      if (!Number.isInteger(e.modelCallsDelta) || e.modelCallsDelta < 0) {
+        throw new Error(`modelCallsDelta must be a non-negative integer, got ${e.modelCallsDelta}`);
+      }
+      if (!Number.isInteger(e.tokensDelta) || e.tokensDelta < 0) {
+        throw new Error(`tokensDelta must be a non-negative integer, got ${e.tokensDelta}`);
+      }
+      if (!Number.isInteger(e.consecutiveErrors) || e.consecutiveErrors < 0) {
+        throw new Error(`consecutiveErrors must be a non-negative integer, got ${e.consecutiveErrors}`);
+      }
+      t.loopUsage ??= { cycles: 0, modelCalls: 0, tokensUsed: 0, consecutiveErrors: 0 };
+      t.loopUsage.modelCalls += e.modelCallsDelta;
+      t.loopUsage.tokensUsed += e.tokensDelta;
+      t.loopUsage.consecutiveErrors = e.consecutiveErrors;
+      if (e.actionFingerprint !== undefined) {
+        t.recentActionFingerprints ??= [];
+        t.recentActionFingerprints.push(e.actionFingerprint);
+      }
+      break;
+    }
+    case "loop_finished": {
+      if (t.mode !== "goal") throw new Error("loop_finished requires mode=goal");
+      t.stopReason = e.stopReason;
+      if (e.answer !== undefined) t.finalAnswer = e.answer;
       break;
     }
   }
