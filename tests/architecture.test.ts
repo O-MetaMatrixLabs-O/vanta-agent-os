@@ -588,3 +588,45 @@ describe("MCP Stage M2 architecture (CLI wiring, ADR-019)", () => {
     expect(help).not.toMatch(/\.seal\s*\(/);
   });
 });
+
+describe("MCP Stage M3 architecture (lifecycle & hygiene, ADR-019)", () => {
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const CLIENT = join(SRC, "mcp", "client.ts");
+  const HELP = join(SRC, "mcp", "configured-servers.ts");
+
+  it("M3-1 child stderr is piped, never inherited, and stderr content is never logged", () => {
+    const src = strip(readFileSync(CLIENT, "utf8"));
+    expect(src).toMatch(/stderr:\s*"pipe"/);
+    expect(src).not.toMatch(/stderr:\s*"inherit"/);
+    expect(src).not.toMatch(/stderrText|stderrTail|stderrContent/);
+  });
+
+  it("M3-2 discovery caps and output cap are enforced from the shared M1 constants", () => {
+    const src = strip(readFileSync(CLIENT, "utf8"));
+    expect(src).toMatch(/pages\s*>\s*MCP_MAX_LIST_PAGES/);
+    expect(src).toMatch(/seenCursors\.has\(cursor\)/);
+    expect(src).toMatch(/MCP_MAX_TOOL_OUTPUT_BYTES/);
+    expect(strip(readFileSync(HELP, "utf8"))).toMatch(/MCP_MAX_TOOLS_TOTAL/);
+  });
+
+  it("M3-3 startup budget wraps connect and discovery; failed startups abort pending children", () => {
+    const help = strip(readFileSync(HELP, "utf8"));
+    expect(help.match(/withStartupBudget\(/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(help).toMatch(/abortPending\(/);
+    expect(help).toMatch(/installMcpExitCleanup\(\)/);
+  });
+
+  it("M3-4 client.ts never retries a call and never spreads process.env; no *gateway* file exists", () => {
+    const src = strip(readFileSync(CLIENT, "utf8"));
+    expect(src).not.toMatch(/retry|retries/i);
+    expect(src).not.toMatch(/\.\.\.\s*process\.env/);
+    expect(files(SRC).map((f) => relative(SRC, f)).filter((f) => /gateway|authority/i.test(f))).toEqual([]);
+  });
+
+  it("M3-5 S3-D6 preserved: offline task commands and chat --no-tools never build the configured gateway", () => {
+    const cli = strip(readFileSync(join(SRC, "cli.ts"), "utf8"));
+    expect(cli).toMatch(/const mcp = args\.toolsEnabled \? configuredMcp\(logger\) : undefined;/);
+    expect(cli).toMatch(/const mcp = connectTools \? configuredMcp\(logger\) : undefined;/);
+  });
+});
+
